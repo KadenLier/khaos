@@ -25,6 +25,7 @@ Texture2DArray<float2> t_skin_detail : register(t8); // two layers each: bumps, 
 Texture2D<float4> t_flat : register(t9);        // the world, when it is drawn smaller than the window
 SamplerState s_wrap : register(s0);
 SamplerState s_map : register(s1);
+SamplerState s_soft : register(s3); // like s_wrap but cheaper, for noise and other soft patterns
 SamplerComparisonState s_shadow : register(s2);
 
 // A game's own shader can define any of these before it includes this file.
@@ -253,7 +254,7 @@ float3 fibreLight(float3 base, float3 n, float3 v, float3 l, float visibility,
 float4 land_ps(LandV i) : SV_Target {
     float4 l = t_land.Sample(s_map, map_uv(i.w)), m = t_mask.Sample(s_map, map_uv(i.w));
     float3 n = float3(l.y, sqrt(saturate(1 - l.y * l.y - l.z * l.z)), l.z), p = i.rel + cam.xyz;
-    float2 v = t_tex.Sample(s_wrap, float3(i.w * 0.05, NOISE_LAYER)).rg - 0.5;
+    float2 v = t_tex.Sample(s_soft, float3(i.w * 0.05, NOISE_LAYER)).rg - 0.5;
     float2 turned = float2(i.w.x * 0.8 - i.w.y * 0.6, i.w.x * 0.6 + i.w.y * 0.8) * 0.21; // a second repeat hides the first
     float far = smoothstep(6, 70, length(i.rel));
     float3 c = lerp(tex(GROUND_LAYER, i.w * 0.4), tex(GROUND_LAYER, turned), 0.35 + 0.4 * far);
@@ -299,14 +300,14 @@ LandV water_vs(float3 p : POSITION) {
 // The slope of small ripples: how the noise changes from one spot to the next.
 float2 ripples(float2 uv, float2 drift, float gap) {
     uv += drift * sun.w;
-    float h = t_tex.Sample(s_wrap, float3(uv, NOISE_LAYER)).r;
-    return float2(t_tex.Sample(s_wrap, float3(uv + float2(gap, 0), NOISE_LAYER)).r, t_tex.Sample(s_wrap, float3(uv + float2(0, gap), NOISE_LAYER)).r) - h;
+    float h = t_tex.Sample(s_soft, float3(uv, NOISE_LAYER)).r;
+    return float2(t_tex.Sample(s_soft, float3(uv + float2(gap, 0), NOISE_LAYER)).r, t_tex.Sample(s_soft, float3(uv + float2(0, gap), NOISE_LAYER)).r) - h;
 }
 float4 water_ps(LandV i) : SV_Target {
     float3 v = normalize(-i.rel); float t = sun.w, dist = length(i.rel);
     float bed = sea_depth(i.w); float2 s;
     float y = swell(i.w, bed, dist, s), depth = max(bed + y, 0);
-    float2 a = t_tex.Sample(s_wrap, float3(i.w * 0.031 + t * float2(0.006, -0.030), NOISE_LAYER)).rg + t_tex.Sample(s_wrap, float3(i.w.yx * 0.117 + t * float2(-0.085, 0.020), NOISE_LAYER)).rg - 1;
+    float2 a = t_tex.Sample(s_soft, float3(i.w * 0.031 + t * float2(0.006, -0.030), NOISE_LAYER)).rg + t_tex.Sample(s_soft, float3(i.w.yx * 0.117 + t * float2(-0.085, 0.020), NOISE_LAYER)).rg - 1;
     float2 b = ripples(i.w * float2(0.09, 0.15), float2(0.012, -0.055), 0.006) * 2.4 + ripples(i.w.yx * float2(0.31, 0.21), float2(-0.10, 0.03), 0.006) * 1.5;
     float3 n = normalize(float3(-s.x + a.x * 0.05 - b.x, 1, -s.y + a.y * 0.05 - b.y));
     float3 floor_c = tex(SEABED_LAYER, i.w * 0.53 + n.xz * 0.05) * 0.45;
@@ -319,7 +320,7 @@ float4 water_ps(LandV i) : SV_Target {
     // Breakers: lines of foam that move towards the shore, broken up by noise, and a lacy edge.
     // Foam is stringy: it gathers where two drifting noises cross their middle value.
     float2 q = i.w * 0.16 + a * 0.06 + t * float2(0.004, -0.016);
-    float web = abs(t_tex.Sample(s_wrap, float3(q, NOISE_LAYER)).r - 0.5) + 0.6 * abs(t_tex.Sample(s_wrap, float3(q.yx * 2.3 + 0.4, NOISE_LAYER)).g - 0.5);
+    float web = abs(t_tex.Sample(s_soft, float3(q, NOISE_LAYER)).r - 0.5) + 0.6 * abs(t_tex.Sample(s_soft, float3(q.yx * 2.3 + 0.4, NOISE_LAYER)).g - 0.5);
     float lace = 1 - smoothstep(0.02, 0.17, web);
     float line_ = frac(bed * 0.55 + t * 0.085 + a.x * 0.13 + i.w.x * 0.004);
     float surf = smoothstep(0.62, 0.97, line_) * smoothstep(1.0, 0.97, line_) * smoothstep(1.7, 0.4, bed) * (0.15 + 0.85 * lace);

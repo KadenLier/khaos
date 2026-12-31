@@ -308,3 +308,54 @@ test "a stage leaves out what a wall hides, but not its shadow" {
     for d in s.sorted([]) { assert d.view != MAIN }
     assert s.size() == 3
 }
+
+test "near shadows are always fresh and far ones are kept until they are due" {
+    let sun = at(0.4, 0.8, 0.3).normalize_or_zero()
+    let c = Camera { pos: at(0.0, 1.7, 0.0) }
+    let s = Shades {}
+    s.follow(c, sun, 0.0)
+    assert s.kept() == 0
+    // Standing still, the far maps wait for their age. Never are both drawn in one frame.
+    let drawn: Vec<u32> = [0, 0, 0]
+    for i in 1..=300u32 {
+        s.follow(c, sun, i.to_f32() * 0.005)
+        assert s.draws(0) && !(s.draws(1) && s.draws(2))
+        for v in 0..3u32 { if s.draws(v) { drawn[v.to_u64()] += 1 } }
+    }
+    assert drawn[0] == 300 && drawn[1] > 20 && drawn[1] < 60 && drawn[2] >= 3 && drawn[2] < 10
+    // Another sun, or a jump to another place, makes all of them wrong at once.
+    s.follow(c, at(0.5, 0.7, 0.2).normalize_or_zero(), 1.51)
+    assert s.kept() == 0
+    s.follow(Camera { pos: at(900.0, 1.7, 0.0) }, at(0.5, 0.7, 0.2).normalize_or_zero(), 1.52)
+    assert s.kept() == 0
+}
+
+test "kept shadows never fall far behind someone who runs and turns" {
+    let sun = at(0.4, 0.8, 0.3).normalize_or_zero()
+    let c = Camera { pos: at(0.0, 1.7, 0.0) }
+    let s = Shades {}
+    for i in 0..600u32 {
+        c.pos.x += 0.05
+        c.yaw += 0.03
+        s.follow(c, sun, i.to_f32() * 0.007)
+        for v in 0..3u32 {
+            let now = c.shadow_eye(sun, v)
+            let gone = now.pos.sub(s.eyes[v.to_u64()].pos)
+            assert std.num.max(gone.dot(now.right).abs(), gone.dot(now.up).abs()) / now.reach <= 0.41
+        }
+    }
+}
+
+test "a cover as numbers holds the same planes" {
+    let c = Cover.new(Space.new(Field {}, [Block.box(at(0.0, 0.0, -5.0), at(6.0, 4.0, 0.3), 0.4), Block.box(at(5.0, 0.0, 2.0), at(0.3, 4.0, 6.0), 0.0)]), at(0.0, 1.7, 0.0))
+    let n = c.planes()
+    let i: u64 = 0
+    let boxes: u32 = 0
+    while i < n.len() {
+        assert n[i] >= 3.0
+        i += 1 + n[i].to_u64() * 4
+        boxes += 1
+    }
+    assert i == n.len() && boxes == 2
+    assert Cover {}.planes().len() == 0
+}

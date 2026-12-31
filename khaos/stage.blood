@@ -11,6 +11,7 @@ pub struct Stage {
     pub copies: Vec<Instance> = []
     /// What walls hide. Set it after `begin`, with `Cover.new`, and `place` leaves out what is behind them.
     pub cover: Cover = Cover {}
+    shades: Shades = Shades {}
     eyes: Vec<Eye> = []
     draws: Vec<Draw> = []
     frame: Vec<f32> = []
@@ -23,9 +24,10 @@ pub fn Stage.begin(mut s: Stage, cam: Camera, sky: Weather, i: Input) {
     s.copies.clear()
     s.bones.clear()
     s.cover = Cover {}
-    for v in 0..SHADOW_VIEWS { s.eyes.push(cam.shadow_eye(sky.sun, v)) }
+    s.shades.follow(cam, sky.sun, sky.time)
+    s.eyes.append_copy(s.shades.eyes)
     s.eyes.push(cam.eye(i.aspect()))
-    s.frame = cam.constants(i.aspect(), sky, s.map_size, s.map_samples)
+    s.frame = cam.constants(i.aspect(), sky, s.map_size, s.map_samples, s.shades.eyes)
 }
 
 /// Adds a draw as it is, for pipes of your own.
@@ -49,7 +51,7 @@ fn shadow_of(p: Pipe) -> Option<Pipe> {
 pub fn Stage.place(mut s: Stage, p: Pipe, mesh: u32, where: [Instance], radius: f32, shadow: bool = true) {
     for v in 0..=MAIN {
         let pipe = if v == MAIN { p } else {
-            if !shadow { continue }
+            if !shadow || !s.shades.draws(v) { continue }
             match shadow_of(p) { .Some(q) => q, .None => continue }
         }
         let first = s.copies.len()
@@ -70,6 +72,7 @@ pub fn Stage.size(s: Stage) -> u64 { s.draws.len() }
 /// Draws a square of terrain. `mesh` is `grid_mesh(cells)`, and the map lifts it.
 pub fn Stage.land(mut s: Stage, mesh: u32, cells: u32, x: f32, z: f32, size: f32) {
     for v in 0..=MAIN {
+        if v != MAIN && !s.shades.draws(v) { continue }
         let pipe: Pipe = if v == MAIN { .Land } else { .ShadowLand }
         s.draws.push(Draw { view: v, pipe: pipe.code(), mesh, x, y: z, z: size, grid: cells.to_f32() })
     }
@@ -86,7 +89,7 @@ pub fn Stage.sky(mut s: Stage) { s.draws.push(Draw { view: MAIN, pipe: Pipe.Sky.
 /// The draws in the order that `Native.render` wants: by view, and otherwise as they were added.
 pub fn Stage.sorted(s: Stage, flat: [Draw]) -> Vec<Draw> {
     let out: Vec<Draw> = []
-    for v in 0..=MAIN { for d in s.draws { if d.view == v { out.push(d) } } }
+    for v in 0..=MAIN { for d in s.draws { if d.view == v && (v == MAIN || s.shades.draws(v)) { out.push(d) } } }
     for d in flat { out.push(d) }
     out
 }
@@ -94,5 +97,7 @@ pub fn Stage.sorted(s: Stage, flat: [Draw]) -> Vec<Draw> {
 /// Shows the frame, with `ink` on top. A `shot` path also saves it as a BMP. Says whether that worked.
 pub fn Stage.finish(mut s: Stage, ink: [Draw] = [], shot: str = "", vsync: bool = true) -> bool needs { Native } {
     s.frame.append_copy(s.bones)
+    Native.keep(s.shades.kept())
+    Native.hide(s.cover.planes())
     Native.render(s.frame, s.sorted(ink), s.copies, vsync, std.bytes.of_str(shot)) == 0
 }
