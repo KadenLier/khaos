@@ -9,6 +9,8 @@ pub struct Stage {
     /// Three rows of four numbers for each bone of what `Pipe.Body` draws, relative to the camera. `begin` empties it.
     pub bones: Vec<f32> = []
     pub copies: Vec<Instance> = []
+    /// What walls hide. Set it after `begin`, with `Cover.new`, and `place` leaves out what is behind them.
+    pub cover: Cover = Cover {}
     eyes: Vec<Eye> = []
     draws: Vec<Draw> = []
     frame: Vec<f32> = []
@@ -20,6 +22,7 @@ pub fn Stage.begin(mut s: Stage, cam: Camera, sky: Weather, i: Input) {
     s.draws.clear()
     s.copies.clear()
     s.bones.clear()
+    s.cover = Cover {}
     for v in 0..SHADOW_VIEWS { s.eyes.push(cam.shadow_eye(sky.sun, v)) }
     s.eyes.push(cam.eye(i.aspect()))
     s.frame = cam.constants(i.aspect(), sky, s.map_size, s.map_samples)
@@ -51,11 +54,18 @@ pub fn Stage.place(mut s: Stage, p: Pipe, mesh: u32, where: [Instance], radius: 
         }
         let first = s.copies.len()
         let eye = s.eyes[v.to_u64()]
-        for w in where { if eye.sees(math.Vec3.new(w.x, w.y, w.z), radius) { s.copies.push(w) } }
+        for w in where {
+            let here = math.Vec3.new(w.x, w.y, w.z)
+            // Something out of sight can still have a shadow that shows.
+            if eye.sees(here, radius) && (v != MAIN || !s.cover.hides(here, radius)) { s.copies.push(w) }
+        }
         let count = s.copies.len() - first
         if count > 0 { s.draws.push(Draw { view: v, pipe: pipe.code(), mesh, first: first.to_u32(), count: count.to_u32() }) }
     }
 }
+
+/// How many draws it has so far.
+pub fn Stage.size(s: Stage) -> u64 { s.draws.len() }
 
 /// Draws a square of terrain. `mesh` is `grid_mesh(cells)`, and the map lifts it.
 pub fn Stage.land(mut s: Stage, mesh: u32, cells: u32, x: f32, z: f32, size: f32) {

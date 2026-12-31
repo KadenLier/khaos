@@ -32,14 +32,14 @@ typedef struct { float x, y, z; uint32_t key; } EngInstance;
 typedef struct { uint32_t view, pipe, mesh, first, count; float x, y, z, w, grid; } EngDraw;
 typedef struct { ID3D12Resource *buf; D3D12_VERTEX_BUFFER_VIEW vbv; D3D12_INDEX_BUFFER_VIEW ibv; UINT count; } Mesh;
 
-enum { SRV_COUNT = 9, MAX_PIPES = 64 };
+enum { SRV_COUNT = 10, FLAT = 9, MAX_PIPES = 64 };
 typedef struct { char vs[48], ps[48]; int flags; ID3D12PipelineState *pso; } Pipe;
 static struct {
     HWND hwnd; bool quit, captured, grab, scan; uint32_t down[8], tapped[8]; LONG mdx, mdy; float wheel; RECT windowed;
     UINT w, h, frame; bool resized;
     ID3D12Device *dev; ID3D12CommandQueue *queue; IDXGISwapChain3 *swap;
     ID3D12CommandAllocator *alloc[FRAMES]; ID3D12GraphicsCommandList *list;
-    ID3D12DescriptorHeap *rtv_heap, *dsv_heap; ID3D12Resource *back[FRAMES], *color, *depth;
+    ID3D12DescriptorHeap *rtv_heap, *dsv_heap; ID3D12Resource *back[FRAMES], *color, *depth, *flat; float scale; // `flat` is the world drawn at `scale`, before it is stretched
     ID3D12RootSignature *root; Pipe pipe[MAX_PIPES]; UINT pipes; char *shader; size_t shader_len;
     ID3D12DescriptorHeap *srv_heap; ID3D12Resource *shadow, *tex[SRV_COUNT], *stream[FRAMES]; uint8_t *stream_at[FRAMES];
     ID3D12QueryHeap *query; ID3D12Resource *query_buf; UINT64 tick_rate; float gpu_ms;
@@ -175,7 +175,7 @@ static int make_targets(void) {
 static int resize(void) {
     if (wait_for(g.next)) return -1;
     for (UINT i = 0; i < FRAMES; i++) SAFE_RELEASE(g.back[i]);
-    SAFE_RELEASE(g.color); SAFE_RELEASE(g.depth);
+    SAFE_RELEASE(g.color); SAFE_RELEASE(g.depth); SAFE_RELEASE(g.flat);
     TRY(IDXGISwapChain3_ResizeBuffers(g.swap, FRAMES, g.w, g.h, COLOR_FMT, 0));
     g.resized = false;
     return make_targets();
@@ -216,7 +216,9 @@ static const struct { const char *vs, *ps; int flags; } PIPES[] = {
     { "ink_vs", "ink_ps", NO_MESH | BLEND },
     { "gear_vs", "skin_ps", DEPTH_WRITE | INSTANCED },
     { "gear_vs", NULL, DEPTH_WRITE | SHADOW | INSTANCED },
+    { "sky_vs", "stretch_ps", NO_MESH },
 };
+enum { STRETCH = sizeof PIPES / sizeof *PIPES - 1 };
 enum { BUILT_IN = sizeof PIPES / sizeof *PIPES };
 
 static int make_pipeline(UINT k) {
@@ -605,6 +607,41 @@ void eng_fullscreen(bool on) {
 
 float eng_gpu_ms(void) { return g.gpu_ms; }
 
+// How sharply the world is drawn from the next frame on, from 0.25 to 1 each way. Ink is always drawn at full size.
+void eng_scale(float s) { g.scale = s >= 0.25f && s < 1 ? s : 1; }
+
+static void area(UINT w, UINT h) {
+    D3D12_VIEWPORT vp = { 0, 0, (float)w, (float)h, 0, 1 }; D3D12_RECT sr = { 0, 0, (LONG)w, (LONG)h };
+    ID3D12GraphicsCommandList_RSSetViewports(g.list, 1, &vp);
+    ID3D12GraphicsCommandList_RSSetScissorRects(g.list, 1, &sr);
+}
+static int make_flat(void) {
+    if (g.flat) return 0;
+    D3D12_HEAP_PROPERTIES hp = { .Type = D3D12_HEAP_TYPE_DEFAULT };
+    D3D12_RESOURCE_DESC d = { .Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = g.w, .Height = g.h,
+        .DepthOrArraySize = 1, .MipLevels = 1, .Format = COLOR_FMT, .SampleDesc = { 1, 0 } };
+    TRY(ID3D12Device_CreateCommittedResource(g.dev, &hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, NULL, &IID_ID3D12Resource, (void **)&g.flat));
+    make_view(FLAT, g.flat, COLOR_FMT, 0, 1);
+    return 0;
+}
+// Stretches the world from its corner of the picture over all of it. What is drawn after this is at full size.
+static int stretch(UINT w, UINT h) {
+    ID3D12GraphicsCommandList *l = g.list; D3D12_CPU_DESCRIPTOR_HANDLE ds = dsv(0);
+    if (!g.pipe[STRETCH].pso && make_pipeline(STRETCH)) return -1;
+    barrier(g.color, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
+    barrier(g.flat, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RESOLVE_DEST);
+    ID3D12GraphicsCommandList_ResolveSubresource(l, g.flat, 0, g.color, 0, COLOR_FMT);
+    barrier(g.flat, D3D12_RESOURCE_STATE_RESOLVE_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    barrier(g.color, D3D12_RESOURCE_STATE_RESOLVE_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    ID3D12GraphicsCommandList_ClearDepthStencilView(l, ds, D3D12_CLEAR_FLAG_DEPTH, 0, 0, 0, NULL);
+    area(g.w, g.h);
+    float k[6] = { (float)w, (float)h, (float)g.w, (float)g.h, 0, SHADOWS };
+    ID3D12GraphicsCommandList_SetPipelineState(l, g.pipe[STRETCH].pso);
+    ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(l, 1, 6, k, 0);
+    ID3D12GraphicsCommandList_DrawInstanced(l, 3, 1, 0, 0);
+    return 0;
+}
+
 static int save_bmp(ID3D12Resource *rb, UINT pitch, const char *path) {
     uint8_t *p = NULL;
     TRY(ID3D12Resource_Map(rb, 0, NULL, (void **)&p));
@@ -632,6 +669,14 @@ int32_t eng_render(const float *frame, size_t nf, const EngDraw *draws, size_t n
     if (nf * 4 > CONST_BYTES || ni > MAX_INSTANCES || shot_len >= sizeof path) return -1;
     if (shot_len) memcpy(path, shot, shot_len);
     if (g.resized && resize()) return -1;
+    UINT sw = g.w, sh = g.h; // how big the world is drawn
+    if (g.scale > 0 && g.scale < 1) {
+        sw = (UINT)((float)g.w * g.scale + 0.5f); sh = (UINT)((float)g.h * g.scale + 0.5f);
+        if (!sw) sw = 1;
+        if (!sh) sh = 1;
+    }
+    bool less = sw < g.w || sh < g.h;
+    if (less && !g.flat && (wait_for(g.next) || make_flat())) return -1;
     if (begin()) return -1;
     memcpy(g.stream_at[g.frame], frame, nf * 4);
     if (ni) memcpy(g.stream_at[g.frame] + CONST_BYTES, inst, ni * sizeof *inst);
@@ -650,17 +695,19 @@ int32_t eng_render(const float *frame, size_t nf, const EngDraw *draws, size_t n
     barrier(g.shadow, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
     size_t i = 0;
     for (uint32_t view = 0; view <= SHADOWS; view++) {
-        bool main = view == SHADOWS; UINT w = main ? g.w : SHADOW_SIZE, h = main ? g.h : SHADOW_SIZE;
+        bool main = view == SHADOWS;
         D3D12_CPU_DESCRIPTOR_HANDLE rt = rtv(0), ds = dsv(main ? 0 : 1 + view);
-        D3D12_VIEWPORT vp = { 0, 0, (float)w, (float)h, 0, 1 }; D3D12_RECT sr = { 0, 0, (LONG)w, (LONG)h };
         if (main) barrier(g.shadow, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         ID3D12GraphicsCommandList_OMSetRenderTargets(l, main ? 1 : 0, main ? &rt : NULL, FALSE, &ds);
         ID3D12GraphicsCommandList_ClearDepthStencilView(l, ds, D3D12_CLEAR_FLAG_DEPTH, main ? 0.0f : 1.0f, 0, 0, NULL);
-        ID3D12GraphicsCommandList_RSSetViewports(l, 1, &vp);
-        ID3D12GraphicsCommandList_RSSetScissorRects(l, 1, &sr);
+        area(main ? sw : SHADOW_SIZE, main ? sh : SHADOW_SIZE);
         for (uint32_t pipe = UINT32_MAX, mesh = UINT32_MAX; i < nd && draws[i].view == view; i++) {
             const EngDraw *d = &draws[i];
             if (d->pipe >= g.pipes || (size_t)d->first + (g.pipe[d->pipe].flags & INSTANCED ? d->count : 0) > ni) return -1;
+            if (main && less && g.pipe[d->pipe].flags & BLEND) { // the first ink
+                if (stretch(sw, sh)) return -1;
+                less = false; pipe = UINT32_MAX;
+            }
             if (d->pipe != pipe) {
                 pipe = d->pipe;
                 if (!g.pipe[pipe].pso && make_pipeline(pipe)) return -1;
@@ -679,6 +726,7 @@ int32_t eng_render(const float *frame, size_t nf, const EngDraw *draws, size_t n
             ID3D12GraphicsCommandList_DrawIndexedInstanced(l, m->count, d->count, 0, 0, d->first);
         }
     }
+    if (less && stretch(sw, sh)) return -1;
     ID3D12Resource *bb = g.back[IDXGISwapChain3_GetCurrentBackBufferIndex(g.swap)], *rb = NULL;
     UINT pitch = (g.w * 4 + 255) & ~255u;
     barrier(g.color, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);

@@ -22,6 +22,7 @@ Texture2D<float> t_font : register(t4);
 // t5 and t6 are for the game; see `Native.extra`.
 Texture2DArray<float4> t_skin : register(t7);   // detailed models: colour, metal
 Texture2DArray<float2> t_skin_detail : register(t8); // two layers each: bumps, then roughness and shade
+Texture2D<float4> t_flat : register(t9);        // the world, when it is drawn smaller than the window
 SamplerState s_wrap : register(s0);
 SamplerState s_map : register(s1);
 SamplerComparisonState s_shadow : register(s2);
@@ -441,4 +442,21 @@ float4 ink_ps(InkV i) : SV_Target {
     if (i.ink.x > 127) { a *= saturate(icon.a * 1.5 - 0.2); c = icon.rgb / max(icon.a, 0.3) * i.ink.y; }
     else if (i.ink.x > 31) a *= letter;
     return float4(c, a);
+}
+
+// ---- The world drawn at fewer pixels, made as big as the window. A cubic (Catmull-Rom) filter keeps edges crisp, and
+// staying between the nearest four colours keeps it from drawing bright lines round them.
+// at = the drawn part's width and height, then the window's.
+float4 stretch_ps(SkyV i) : SV_Target {
+    float2 p = i.pos.xy / at.zw * at.xy, c = floor(p - 0.5) + 0.5, f = p - c;
+    float2 w0 = f * (-0.5 + f * (1 - 0.5 * f)), w1 = 1 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
+    float2 xs[4] = { float2(-1, w0.x), float2(0, w1.x), float2(1, w2.x), float2(2, w3.x) };
+    float2 ys[4] = { float2(-1, w0.y), float2(0, w1.y), float2(1, w2.y), float2(2, w3.y) };
+    float3 sum = 0, low = 1, high = 0;
+    [unroll] for (int y = 0; y < 4; y++) [unroll] for (int x = 0; x < 4; x++) {
+        float3 s = t_flat.Load(int3(clamp(c + float2(xs[x].x, ys[y].x), 0, at.xy - 1), 0)).rgb;
+        sum += s * xs[x].y * ys[y].y;
+        if (x > 0 && x < 3 && y > 0 && y < 3) { low = min(low, s); high = max(high, s); }
+    }
+    return float4(clamp(sum, low, high), 1);
 }

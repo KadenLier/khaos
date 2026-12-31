@@ -1,0 +1,268 @@
+/// Something hunts you through a yard and a house. It sees, hears, remembers, and finds its way through doors and
+/// up the stairs. Stay behind walls, and crouch to be harder to see and hear.
+///
+/// Click to look around. WASD walks, Shift runs, C crouches, Space jumps, E makes a noise where you are, F1 shows its
+/// route and F3 where the time goes. Esc leaves.
+/// `--shot FILE.bmp SECONDS SCALE ABOVE TIMES` saves one picture after some seconds without showing a window. SCALE draws the
+/// world with fewer pixels, ABOVE 1 looks down at everything, and TIMES 1 shows the times.
+namespace hunt
+
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+/// A house 10 metres wide with a door to the south, a window hole to the east, and an upper floor with a balcony.
+fn house(at: math.Vec3) -> Vec<khaos.Block> {
+    let parts: Vec<(math.Vec3, math.Vec3)> = [
+        (v3(0.0, 0.0, -5.0), v3(10.2, 5.6, 0.2))
+        (v3(-5.0, 0.0, 0.0), v3(0.2, 5.6, 10.2))
+        (v3(5.0, 0.0, -2.9), v3(0.2, 5.6, 4.0))
+        (v3(5.0, 0.0, 2.9), v3(0.2, 5.6, 4.0))
+        (v3(5.0, 0.0, 0.0), v3(0.2, 0.9, 1.8))
+        (v3(5.0, 2.2, 0.0), v3(0.2, 3.4, 1.8))
+        (v3(-2.8, 0.0, 5.0), v3(4.4, 5.6, 0.2))
+        (v3(2.8, 0.0, 5.0), v3(4.4, 5.6, 0.2))
+        (v3(0.0, 2.2, 5.0), v3(1.2, 3.4, 0.2))
+        (v3(0.0, 5.6, 0.0), v3(10.6, 0.2, 10.6))
+        (v3(1.1, 2.8, 0.0), v3(7.6, 0.2, 9.8))
+        // Something to hide behind.
+        (v3(1.5, 0.0, -1.5), v3(2.0, 1.1, 0.9))
+        (v3(3.6, 0.0, 3.6), v3(1.2, 1.9, 0.6))
+    ]
+    let out = [khaos.Block.box(at.add(p.0), p.1, 0.0) for p in parts]
+    for i in 0..15u32 { out.push(khaos.Block.box(at.add(v3(-3.85, 0.0, 3.6 - i.to_f32() * 0.42)), v3(2.0, 0.2 * (i + 1).to_f32(), 0.42), 0.0)) }
+    out
+}
+
+/// Everything solid. The same list is drawn, walked on and looked through.
+fn yard() -> Vec<khaos.Block> {
+    let out = house(v3(-6.0, 0.0, -8.0))
+    out.append_copy(house(v3(14.0, 0.0, 10.0)))
+    for w in [(v3(0.0, 0.0, -30.0), v3(60.0, 3.0, 0.4)), (v3(0.0, 0.0, 30.0), v3(60.0, 3.0, 0.4)), (v3(-30.0, 0.0, 0.0), v3(0.4, 3.0, 60.0)), (v3(30.0, 0.0, 0.0), v3(0.4, 3.0, 60.0))] { out.push(khaos.Block.box(w.0, w.1, 0.0)) }
+    let r = std.rand.seeded(4)
+    for _ in 0..40u32 {
+        let at = v3(r.range_f32(-27.0, 27.0), 0.0, r.range_f32(-27.0, 27.0))
+        // Keep the houses, their doors and the starting places free.
+        if at.distance(v3(-6.0, 0.0, -8.0)) < 10.0 || at.distance(v3(14.0, 0.0, 10.0)) < 10.0 || at.distance(v3(-6.0, 0.0, 14.0)) < 3.0 { continue }
+        let s = r.range_f32(0.9, 2.6)
+        out.push(khaos.Block.box(at, v3(s * r.range_f32(1.0, 2.2), s, s), r.range_f32(0.0, 3.1)))
+    }
+    out
+}
+
+fn mesh_of(blocks: [khaos.Block]) -> khaos.Geometry {
+    let g = khaos.Geometry {}
+    g.block(v3(0.0, -0.2, 0.0), v3(64.0, 0.2, 64.0), 0.0, khaos.Paint { color: v3(0.17, 0.18, 0.15) })
+    let k: u32 = 0
+    for b in blocks {
+        k = (k * 7919 + 353) % 1000
+        let tone = 0.26 + k.to_f32() * 0.00012
+        let colour = if b.half.y < 1.4 && b.top() < 2.8 { v3(tone, tone * 0.74, tone * 0.50) } else { v3(tone * 1.25, tone * 1.20, tone * 1.10) }
+        g.block(b.mid.sub(v3(0.0, b.half.y, 0.0)), b.half.scale(2.0), b.yaw, khaos.Paint { color: colour })
+    }
+    g
+}
+
+/// The hunter: a body, a head and two eyes that show which way it looks.
+fn hunter_mesh() -> khaos.Geometry {
+    let g = khaos.Geometry {}
+    let coat = khaos.Paint { color: v3(0.34, 0.07, 0.05) }
+    g.limb(v3(-0.12, 0.0, 0.0), v3(-0.12, 0.85, 0.0), 0.10, 0.13, 10, coat)
+    g.limb(v3(0.12, 0.0, 0.0), v3(0.12, 0.85, 0.0), 0.10, 0.13, 10, coat)
+    g.limb(v3(0.0, 0.8, 0.0), v3(0.0, 1.45, 0.0), 0.22, 0.27, 12, coat)
+    g.limb(v3(0.0, 1.45, 0.0), v3(0.0, 1.80, -0.02), 0.15, 0.12, 12, khaos.Paint { color: v3(0.45, 0.33, 0.25) })
+    for x in [-0.055f32, 0.055] { g.block(v3(x, 1.66, -0.13), v3(0.04, 0.03, 0.05), 0.0, khaos.Paint { color: v3(1.0, 0.95, 0.4) }) }
+    g
+}
+
+struct Hunter { body: khaos.Walker, mind: khaos.Mind = khaos.Mind {}, yaw: f32 = 0.0, route: khaos.Route = khaos.Route {}, corner: u64 = 1, think: f32 = 0.0, post: u32 = 0 }
+
+/// Where it walks when nothing is going on.
+const POSTS: [math.Vec3; 5] = [
+    math.Vec3 { x: -20.0, y: 0.0, z: 4.0 }, math.Vec3 { x: -4.5, y: 0.0, z: -9.5 }, math.Vec3 { x: -4.0, y: 3.0, z: -6.0 },
+    math.Vec3 { x: 20.0, y: 0.0, z: -14.0 }, math.Vec3 { x: 14.5, y: 0.0, z: 8.8 }
+]
+
+const EYES: math.Vec3 = math.Vec3 { x: 0.0, y: 1.65, z: 0.0 }
+
+fn Hunter.live(mut h: Hunter, s: khaos.Space, p: khaos.Paths, mut search: khaos.Search, prey: khaos.Walker, dt: f32) {
+    let facing = v3(-h.yaw.sin(), 0.0, -h.yaw.cos())
+    let low = prey.height < 1.5
+    h.mind.look(khaos.Sight {}, s, h.body.at.add(EYES), facing, prey.at.add(v3(0.0, prey.height * 0.8, 0.0)), dt, if low { 0.5 } else { 1.0 })
+    // Steps can be heard, and running ones from far away.
+    let fast = v3(prey.speed.x, 0.0, prey.speed.z).length()
+    if fast > 1.0 && prey.grounded { let _ = h.mind.hear(s, h.body.at.add(EYES), prey.at.add(EYES), if low { 2.0 } else { fast * 2.4 }) }
+
+    // Look for a new way a few times a second, not every frame.
+    h.think -= dt
+    let there = h.corner >= h.route.points.len()
+    let knows = h.mind.alert == .Sees || h.mind.alert == .Searching
+    if h.think <= 0.0 && (knows || there) {
+        if !knows { h.post = (h.post + 1) % 5 }
+        h.route = p.find(mut search, s, h.body.at, if knows { h.mind.last } else { POSTS[h.post.to_u64()] })
+        h.corner = 1
+        h.think = if knows { 0.25 } else { 1.0 }
+    }
+    let go = math.Vec3.ZERO
+    if h.corner < h.route.points.len() {
+        let d = h.route.points[h.corner].sub(h.body.at)
+        d.y = 0.0
+        if d.length() < 0.15 { h.corner += 1 }
+        else {
+            let quick: f32 = if h.mind.alert == .Sees { 4.6 } else if h.mind.alert == .Searching { 3.4 } else { 1.6 }
+            go = d.normalize_or_zero().scale(std.num.min(quick, d.length() * 12.0))
+            h.turn(d, dt * 7.0)
+        }
+    } else if h.mind.alert == .Searching { h.yaw += dt * 1.8 } // it looks around where you were
+    if h.mind.alert == .Sees && prey.at.distance(h.body.at) < 1.1 { go = math.Vec3.ZERO }
+    let _ = h.body.walk(s, go, 0.0, dt)
+}
+
+fn Hunter.turn(mut h: Hunter, way: math.Vec3, most: f32) {
+    let gap = std.f32.atan2(-way.x, -way.z) - h.yaw
+    while gap > std.f32.PI { gap -= std.f32.TAU }
+    while gap < -std.f32.PI { gap += std.f32.TAU }
+    h.yaw += std.num.clamp(gap, -most, most)
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { khaos.Native } { run(std.os.args()) }
+}
+
+fn number(args: Vec<str>, i: u64, usual: f32) -> f32 { if args.len() > i { (std.num.parse_f64(args[i]) ?? usual.to_f64()).to_f32() } else { usual } }
+
+fn run(args: Vec<str>) -> u8 needs { khaos.Native } {
+    let shot = if args.len() > 1 && args[0] == "--shot" { args[1] } else { "" }
+    if !khaos.open("Hunt", 1600, 900, shot != "") { return 1 }
+    defer khaos.Native.close()
+    let ink = match khaos.Ink.load("Bahnschrift") { .Some(k) => k, .None => return 1 }
+
+    let blocks = yard()
+    let solid = mesh_of(blocks)
+    let barrel = khaos.Geometry {}
+    barrel.limb(math.Vec3.ZERO, v3(0.0, 0.9, 0.0), 0.29, 0.29, 14, khaos.Paint { color: v3(0.12, 0.20, 0.26) })
+    barrel.limb(v3(0.0, 0.9, 0.0), v3(0.0, 0.901, 0.0), 0.29, 0.0, 14, khaos.Paint { color: v3(0.10, 0.17, 0.22) })
+    let mark = khaos.Geometry {}
+    mark.block(math.Vec3.ZERO, v3(0.14, 0.05, 0.14), 0.0, khaos.Paint { color: v3(1.0, 0.55, 0.05) })
+    let meshes: Vec<u32> = []
+    for g in [solid, hunter_mesh(), barrel, mark] {
+        let id = khaos.Native.mesh(g.verts, g.indices)
+        if id < 0 { return 1 }
+        meshes.push(id.to_u32())
+    }
+
+    // Barrels stand in rows along the north wall. They are solid too, but don't hide anything.
+    let barrels: Vec<khaos.Instance> = []
+    for i in 0..600u32 {
+        let at = v3(-27.0 + (i % 100).to_f32() * 0.546, (i / 300).to_f32() * 0.9, -29.0 + (i / 100 % 3).to_f32() * 0.62)
+        barrels.push(khaos.Instance.new(at, 0.0, 1.0, 0.5))
+        blocks.push(khaos.Block.post(at, 0.29, 0.9))
+    }
+    let space = khaos.Space.new(khaos.Field {}, blocks)
+    let paths = khaos.Paths.new(space, v3(-30.0, 0.0, -30.0), v3(30.0, 0.0, 30.0), khaos.Agent {}, 0.25)
+
+    let me = khaos.Walker { at: v3(-6.0, 0.0, 14.0) }
+    let cam = khaos.Camera { pos: me.at }
+    let hunter = Hunter { body: khaos.Walker { at: POSTS[0] } }
+    let search = khaos.Search {}
+    let steps = khaos.Steps {}
+    let pace = khaos.Pace {}
+    let stats = khaos.Stats {}
+    let stage = khaos.Stage {}
+    let input = khaos.Input {}
+    let before = khaos.Input {}
+    let (show_route, show_stats) = (true, shot == "" || number(args, 5, 0.0) > 0.5)
+    // A picture comes after some frames, so that there are times to show.
+    let frames: u32 = if shot != "" { 80 } else { 0 }
+    let above = number(args, 4, 0.0) > 0.5
+    let eyes: f32 = 1.68
+
+    if shot != "" {
+        // Let it live for a while. Halfway there, a noise in the house wakes it up.
+        let count = (number(args, 2, 6.0) * 60.0).to_u32()
+        for i in 0..count {
+            if i == count / 2 { let _ = hunter.mind.hear(space, hunter.body.at.add(EYES), v3(-4.0, 4.6, -6.0), 200.0) }
+            hunter.live(space, paths, mut search, me, 1.0 / 60.0)
+        }
+        khaos.Native.scale(number(args, 3, 1.0))
+    } else { khaos.Native.grab(true) }
+
+    let last = std.perf.now_ns()
+    while khaos.Native.pump(mut input) != 0 && !input.held(.Escape) {
+        let now = std.perf.now_ns()
+        let dt = (now - last).to_f32() / 1.0e9
+        last = now
+        stats.begin(khaos.Native.gpu_ms())
+        if input.held(.F1) && !before.held(.F1) { show_route = !show_route }
+        if input.held(.F3) && !before.held(.F3) { show_stats = !show_stats }
+        if input.held(.E) && !before.held(.E) { let _ = hunter.mind.hear(space, hunter.body.at.add(EYES), me.at.add(EYES), 60.0) }
+
+        stats.start("walk and hunt")
+        cam.look(input.mouse_dx, input.mouse_dy)
+        let ahead = v3(-cam.yaw.sin(), 0.0, -cam.yaw.cos())
+        let go = math.Vec3.ZERO
+        if input.held(.W) { go = go.add(ahead) }
+        if input.held(.S) { go = go.sub(ahead) }
+        if input.held(.D) { go = go.add(cam.right()) }
+        if input.held(.A) { go = go.sub(cam.right()) }
+        // Stand up only where there is room.
+        me.height = if input.held(.C) || !space.fits(me.at, me.radius - 0.02, 1.8, me.step) { 1.1 } else { 1.8 }
+        let quick: f32 = if me.height < 1.5 { 1.5 } else if input.held(.Shift) { 5.5 } else { 2.8 }
+        for _ in 0..(if shot != "" { 0u32 } else { steps.count(dt) }) {
+            let _ = me.walk(space, go.normalize_or_zero().scale(quick), if input.held(.Space) { 4.8 } else { 0.0 }, steps.each)
+            hunter.live(space, paths, mut search, me, steps.each)
+        }
+        // Between two steps, and softly up and down on stairs.
+        let feet = me.at.add(me.speed.scale(steps.part() * steps.each))
+        let tall = if me.height < 1.5 { 0.98f32 } else { 1.68 }
+        eyes += (tall - eyes) * std.num.min(dt * 10.0, 1.0)
+        let rise = me.at.y + eyes - cam.pos.y
+        cam.pos = v3(feet.x, if rise.abs() > 0.6 || shot != "" { me.at.y + eyes } else { cam.pos.y + rise * std.num.min(dt * 16.0, 1.0) }, feet.z)
+        stats.stop()
+
+        let view = if above { khaos.Camera { pos: v3(-6.0, 27.0, 17.0), yaw: 0.0, pitch: -0.86 } } else { cam }
+        let sky = khaos.Weather { sun: v3(-0.5, 0.62, 0.5).normalize_or_zero(), fog: 0.0010, time: 0.0 }
+        stage.begin(view, sky, input)
+        stats.start("what walls hide")
+        stage.cover = khaos.Cover.new(space, view.pos)
+        stats.stop()
+        stats.start("place things")
+        let here = hunter.body.at.add(hunter.body.speed.scale(steps.part() * steps.each))
+        stage.place(.Solid, meshes[0], [khaos.Instance.new(math.Vec3.ZERO, 0.0, 1.0, 0.5)], 60.0)
+        stage.place(.Solid, meshes[1], [khaos.Instance.new(here, hunter.yaw, 1.0, 0.5)], 1.9)
+        stage.place(.Solid, meshes[2], barrels, 1.0)
+        if show_route {
+            let dots: Vec<khaos.Instance> = []
+            for i in 1..hunter.route.points.len() {
+                let (a, b) = (hunter.route.points[i - 1], hunter.route.points[i])
+                let n = (a.distance(b) / 0.4).to_u32() + 1
+                for k in 0..n {
+                    let p = a.lerp(b, k.to_f32() / n.to_f32())
+                    // On stairs a straight line would run through the steps.
+                    dots.push(khaos.Instance.new(v3(p.x, space.floor(v3(p.x, p.y + 0.2, p.z), 0.4).height, p.z), 0.0, 1.0, 0.5))
+                }
+            }
+            stage.place(.Solid, meshes[3], dots, 0.2, false)
+        }
+        stage.sky()
+        stats.stop()
+        stats.count(stage.size())
+
+        ink.clear(input.width, input.height)
+        let word = match hunter.mind.alert { .Calm => "It doesn't know you're here", .Unsure => "It noticed something", .Sees => "It sees you", .Searching => "It's looking for you" }
+        ink.hue = match hunter.mind.alert { .Calm => .White, .Sees => .Red, _ => .Amber }
+        let wide = ink.width(word, 26.0)
+        ink.text((input.width.to_f32() - wide) * 0.5, 30.0, 26.0, word, 1.0, 1.0)
+        ink.rect((input.width.to_f32() - 160.0) * 0.5, 64.0, 160.0 * hunter.mind.sure, 3.0, 1.0, 0.9)
+        ink.hue = .White
+        if show_stats { stats.draw(mut ink, 20.0, 20.0) }
+        if shot == "" { khaos.Native.scale(pace.next(khaos.Native.gpu_ms())) }
+        if frames > 1 {
+            frames -= 1
+            if !stage.finish(ink.draws, "", false) { return 1 }
+            continue
+        }
+        if !stage.finish(ink.draws, shot) { return 1 }
+        before = input
+        if shot != "" { break }
+    }
+    0
+}

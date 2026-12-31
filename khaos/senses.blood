@@ -1,0 +1,94 @@
+/// Eyes and ears for animals and enemies. They notice slowly at a distance, lose track behind walls, remember
+/// where they last knew you were, and forget.
+namespace khaos
+
+/// How well something sees. Distances are in metres, angles in radians and times in seconds.
+@derive(Copy)
+pub struct Sight {
+    /// It starts to notice within `far`, and once it has, it keeps seeing out to `lose`.
+    pub far: f32 = 35.0
+    pub lose: f32 = 45.0
+    /// How far to each side of straight ahead it sees.
+    pub side: f32 = 1.05
+    /// It notices anything this near, even from behind.
+    pub close: f32 = 1.5
+    /// How long it takes to notice at half of `far`. Nearer is quicker, and further is slower.
+    pub notice: f32 = 0.6
+    /// How long it remembers.
+    pub forget: f32 = 10.0
+}
+
+@derive(Copy, Eq)
+pub enum Alert {
+    /// Nothing is going on.
+    Calm
+    /// Something is there, but it isn't sure yet.
+    Unsure
+    /// It sees its target now.
+    Sees
+    /// It saw or heard something, and knows where.
+    Searching
+}
+
+/// What one of them knows about one target.
+@derive(Copy)
+pub struct Mind {
+    pub alert: Alert = .Calm
+    /// Where it last saw or heard the target. It means something when `alert` is `Sees` or `Searching`.
+    pub last: math.Vec3 = math.Vec3.ZERO
+    /// From 0 to 1, how nearly it has noticed. Good for a warning on the screen.
+    pub sure: f32 = 0.0
+    /// Seconds since it last knew.
+    pub age: f32 = 0.0
+}
+
+/// Whether there is nothing in the way and the target is inside the view. `out` is how far it can see.
+fn Sight.catches(s: Sight, space: Space, eye: math.Vec3, facing: math.Vec3, target: math.Vec3, out: f32) -> bool {
+    let d = target.sub(eye)
+    let far = d.length()
+    if far > out { return false }
+    if far > s.close && d.dot(facing) < far * s.side.cos() { return false }
+    space.clear(eye, target)
+}
+
+/// Looks for `target` for `dt` seconds. `facing` has length 1. `shows` is how easy the target is to see: 1 standing
+/// in the open, less when it crouches, hides in grass or it is dark.
+pub fn Mind.look(mut m: Mind, s: Sight, space: Space, eye: math.Vec3, facing: math.Vec3, target: math.Vec3, dt: f32, shows: f32 = 1.0) {
+    let saw = m.alert == .Sees
+    let ease = std.num.clamp(shows, 0.0, 1.0)
+    let out = if saw { s.lose } else { s.far * (0.35 + 0.65 * ease) }
+    if ease > 0.0 && s.catches(space, eye, facing, target, out) {
+        let near = target.distance(eye) / std.num.max(s.far, 0.01)
+        let time = s.notice * std.num.max(near * near * 4.0, 0.05) / ease
+        m.sure = if saw { 1.0 } else { std.num.min(m.sure + dt / std.num.max(time, 0.001), 1.0) }
+        if m.sure >= 1.0 {
+            m.alert = .Sees
+            m.last = target
+            m.age = 0.0
+        } else if m.alert == .Calm { m.alert = .Unsure }
+        return
+    }
+    m.sure = std.num.max(m.sure - dt * 0.5, 0.0)
+    if saw { m.alert = .Searching }
+    if m.alert == .Unsure && m.sure <= 0.0 { m.alert = .Calm }
+    if m.alert == .Searching {
+        m.age += dt
+        if m.age > s.forget {
+            m.alert = .Calm
+            m.sure = 0.0
+        }
+    }
+}
+
+/// A noise at `at` that carries `loud` metres in the open, and half as far through walls. Returns whether it heard it.
+/// It doesn't take its eyes off a target that it sees.
+pub fn Mind.hear(mut m: Mind, space: Space, ear: math.Vec3, at: math.Vec3, loud: f32) -> bool {
+    let far = at.distance(ear)
+    if far > loud || (far > loud * 0.5 && !space.clear(ear, at)) { return false }
+    if m.alert != .Sees {
+        m.alert = .Searching
+        m.last = at
+        m.age = 0.0
+    }
+    true
+}

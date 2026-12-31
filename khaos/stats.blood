@@ -1,0 +1,110 @@
+/// Where the time goes, on the screen while you play.
+namespace khaos
+
+struct Span { name: str, began: u64 = 0, sum: f32 = 0.0, shown: f32 = 0.0 }
+
+/// `begin` each frame, `start` and `stop` around whatever you want timed, then `draw`.
+pub struct Stats {
+    spans: Vec<Span> = []
+    open: Vec<u64> = []
+    /// The last frames in milliseconds, going round.
+    frames: Vec<f32> = []
+    turn: u64 = 0
+    began: u64 = 0
+    gpu: f32 = 0.0
+    draws: u64 = 0
+    since: u32 = 0
+}
+
+const KEPT: u64 = 160
+
+/// The start of a frame.
+pub fn Stats.begin(mut s: Stats, gpu_ms: f32) { s.tick(std.perf.now_ns(), gpu_ms) }
+
+fn Stats.tick(mut s: Stats, now: u64, gpu_ms: f32) {
+    if s.began > 0 {
+        let ms = (now - s.began).to_f32() / 1.0e6
+        if s.frames.len() < KEPT { s.frames.push(ms) } else { s.frames[s.turn % KEPT] = ms }
+        s.turn += 1
+    }
+    s.began = now
+    s.gpu = if s.gpu == 0.0 { gpu_ms } else { s.gpu + (gpu_ms - s.gpu) * 0.08 }
+    // Numbers that change every frame can't be read.
+    s.since += 1
+    if s.since >= 20 {
+        for i in 0..s.spans.len() {
+            s.spans[i].shown = s.spans[i].sum / 20.0
+            s.spans[i].sum = 0.0
+        }
+        s.since = 0
+    }
+}
+
+/// Times what comes until `stop`. One can be inside another.
+pub fn Stats.start(mut s: Stats, name: str) {
+    let k = s.spans.len()
+    for i in 0..s.spans.len() { if s.spans[i].name == name { k = i } }
+    if k == s.spans.len() { s.spans.push(Span { name: name.clone() }) }
+    s.open.push(k)
+    s.spans[k].began = std.perf.now_ns()
+}
+
+pub fn Stats.stop(mut s: Stats) {
+    let n = s.open.len()
+    if n == 0 { return }
+    let k = s.open[n - 1]
+    s.open.truncate(n - 1)
+    s.spans[k].sum += (std.perf.now_ns() - s.spans[k].began).to_f32() / 1.0e6
+}
+
+/// How many draws the frame had.
+pub fn Stats.count(mut s: Stats, draws: u64) { s.draws = draws }
+
+/// The middle frame time, and the one that only a hundredth of the frames are slower than. The second is what
+/// stutter feels like.
+pub fn Stats.times(s: Stats) -> (f32, f32) {
+    let all = s.frames.clone()
+    if all.len() == 0 { return (0.0, 0.0) }
+    all.sort()
+    (all[all.len() / 2], all[(all.len() * 99) / 100])
+}
+
+fn short(v: f32) -> str {
+    let n = (std.num.max(v, 0.0) * 100.0 + 0.5).to_u32()
+    let part = n % 100
+    if part < 10 { "${n / 100}.0$part" } else { "${n / 100}.$part" }
+}
+
+/// A panel with its top left corner at `x`, `y`: frame times, the graphics card, each span, and a graph where the
+/// line is `budget` milliseconds.
+pub fn Stats.draw(s: Stats, mut ink: Ink, x: f32, y: f32, budget: f32 = 16.67) {
+    let row: f32 = 19.0
+    let wide: f32 = 340.0
+    let high = row * (3 + s.spans.len()).to_f32() + 88.0
+    let (usual, slow) = s.times()
+    ink.rect(x, y, wide, high, 0.03, 0.72)
+    let line = y + 8.0
+    let put = [("frame", "${short(usual)} ms"), ("slowest 1%", "${short(slow)} ms"), ("graphics card", "${short(s.gpu)} ms, ${s.draws} draws")]
+    for p in put {
+        ink.text(x + 10.0, line, 15.0, p.0, 0.62, 1.0)
+        ink.text(x + 150.0, line, 15.0, p.1, 1.0, 1.0)
+        line += row
+    }
+    for p in s.spans {
+        ink.text(x + 10.0, line, 15.0, p.name, 0.45, 1.0)
+        ink.text(x + 150.0, line, 15.0, "${short(p.shown)} ms", 0.85, 1.0)
+        line += row
+    }
+    // Twice the budget fills the graph.
+    let base = y + high - 8.0
+    let tall: f32 = 60.0
+    for i in 0..s.frames.len() {
+        let ms = s.frames[if s.frames.len() < KEPT { i } else { (s.turn + i) % KEPT }]
+        let h = std.num.clamp(ms / (budget * 2.0), 0.02, 1.0) * tall
+        ink.hue = if ms > budget { .Red } else { .White }
+        ink.rect(x + 10.0 + i.to_f32() * 2.0, base - h, 2.0, h, 0.8, 0.9)
+    }
+    ink.hue = .Amber
+    ink.rect(x + 10.0, base - tall * 0.5, wide - 20.0, 1.0, 0.8, 0.8)
+    ink.hue = .White
+}

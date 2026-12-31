@@ -1,0 +1,347 @@
+/// What is solid: the ground, and boxes and posts that stand on it. Everything that walks, shoots, looks or finds
+/// its way asks the same `Space`, so they always agree about what is in the way.
+namespace khaos
+
+/// Heights on a square grid, `samples` a side and `size` metres wide, starting at 0, 0. Rows go along z.
+/// Without heights the ground is flat at 0.
+pub struct Field { pub heights: Vec<f32> = [], pub size: f32 = 1.0, pub samples: u32 = 2 }
+
+fn Field.at(f: Field, i: u32, j: u32) -> f32 {
+    f.heights[(std.num.min(j, f.samples - 1) * f.samples + std.num.min(i, f.samples - 1)).to_u64()]
+}
+
+/// Metres between two samples.
+fn Field.gap(f: Field) -> f32 { f.size / (f.samples - 1).to_f32() }
+
+pub fn Field.height(f: Field, x: f32, z: f32) -> f32 {
+    if f.heights.len() == 0 { return 0.0 }
+    let last = (f.samples - 1).to_f32()
+    let u = std.num.clamp(x / f.gap(), 0.0, last)
+    let v = std.num.clamp(z / f.gap(), 0.0, last)
+    let (i, j) = (u.to_u32(), v.to_u32())
+    let (a, b) = (u - i.to_f32(), v - j.to_f32())
+    (f.at(i, j) * (1.0 - a) + f.at(i + 1, j) * a) * (1.0 - b) + (f.at(i, j + 1) * (1.0 - a) + f.at(i + 1, j + 1) * a) * b
+}
+
+/// Which way the ground faces.
+pub fn Field.normal(f: Field, x: f32, z: f32) -> math.Vec3 {
+    if f.heights.len() == 0 { return math.Vec3.Y }
+    let d = f.gap() * 0.5
+    math.Vec3.new(f.height(x - d, z) - f.height(x + d, z), d * 2.0, f.height(x, z - d) - f.height(x, z + d)).normalize_or_zero()
+}
+
+/// A box turned by `yaw`, or an upright post. `mid` is its middle and `half` is half its size; a post's radius is `half.x`.
+@derive(Copy)
+pub struct Block { pub mid: math.Vec3, pub half: math.Vec3, pub yaw: f32 = 0.0, pub round: bool = false }
+
+/// A box that stands on `base`, measured like `Geometry.block`.
+pub fn Block.box(base: math.Vec3, size: math.Vec3, yaw: f32) -> Block {
+    Block { mid: base.add(math.Vec3.new(0.0, size.y * 0.5, 0.0)), half: size.scale(0.5), yaw }
+}
+
+pub fn Block.post(base: math.Vec3, radius: f32, height: f32) -> Block {
+    Block { mid: base.add(math.Vec3.new(0.0, height * 0.5, 0.0)), half: math.Vec3.new(radius, height * 0.5, radius), round: true }
+}
+
+pub fn Block.top(b: Block) -> f32 { b.mid.y + b.half.y }
+pub fn Block.bottom(b: Block) -> f32 { b.mid.y - b.half.y }
+
+/// From the world's directions to the block's own, and back.
+fn Block.inward(b: Block, d: math.Vec3) -> math.Vec3 {
+    if b.yaw == 0.0 { return d }
+    let (c, n) = (b.yaw.cos(), b.yaw.sin())
+    math.Vec3.new(d.x * c - d.z * n, d.y, d.x * n + d.z * c)
+}
+fn Block.outward(b: Block, d: math.Vec3) -> math.Vec3 {
+    if b.yaw == 0.0 { return d }
+    let (c, n) = (b.yaw.cos(), b.yaw.sin())
+    math.Vec3.new(d.x * c + d.z * n, d.y, d.z * c - d.x * n)
+}
+
+/// How far it reaches to the side from its middle, whichever way it is turned.
+fn Block.girth(b: Block) -> f32 { if b.round { b.half.x } else { (b.half.x * b.half.x + b.half.z * b.half.z).sqrt() } }
+
+/// Whether a spot seen from above is over it, or less than `room` from its edge.
+fn Block.covers(b: Block, x: f32, z: f32, room: f32) -> bool {
+    let d = b.inward(math.Vec3.new(x - b.mid.x, 0.0, z - b.mid.z))
+    if b.round { return d.x * d.x + d.z * d.z < (b.half.x + room) * (b.half.x + room) }
+    let (u, v) = (d.x.abs() - b.half.x, d.z.abs() - b.half.z)
+    if u <= 0.0 || v <= 0.0 || room <= 0.0 { return u < room && v < room }
+    u * u + v * v < room * room
+}
+
+/// Where a line from `a` along `way` enters it, as a part of `way`, and which way that side faces.
+/// `room` makes it that much bigger on every side. A line that starts inside doesn't hit it.
+fn Block.meets(b: Block, a: math.Vec3, way: math.Vec3, room: f32) -> Option<(f32, math.Vec3)> {
+    let p = b.inward(a.sub(b.mid))
+    let d = b.inward(way)
+    let h = b.half.add(math.Vec3.ONE.scale(room))
+    let enter: f32 = -1.0e30
+    let leave: f32 = 1.0e30
+    let side = math.Vec3.Y
+    // Up and down first, then the sides.
+    if d.y.abs() < 1.0e-9 {
+        if p.y.abs() >= h.y { return .None }
+    } else {
+        let s: f32 = if d.y > 0.0 { 1.0 } else { -1.0 }
+        enter = (-h.y * s - p.y) / d.y
+        leave = (h.y * s - p.y) / d.y
+        side = math.Vec3.new(0.0, -s, 0.0)
+    }
+    if b.round {
+        let (q, m, c) = (d.x * d.x + d.z * d.z, p.x * d.x + p.z * d.z, p.x * p.x + p.z * p.z - h.x * h.x)
+        if q < 1.0e-12 {
+            if c >= 0.0 { return .None }
+        } else {
+            let left = m * m - q * c
+            if left <= 0.0 { return .None }
+            let t = (-m - left.sqrt()) / q
+            if t > enter {
+                enter = t
+                side = math.Vec3.new(p.x + d.x * t, 0.0, p.z + d.z * t).normalize_or_zero()
+            }
+            leave = std.num.min(leave, (-m + left.sqrt()) / q)
+        }
+    } else {
+        for k in [(p.x, d.x, h.x, math.Vec3.X), (p.z, d.z, h.z, math.Vec3.Z)] {
+            if k.1.abs() < 1.0e-9 {
+                if k.0.abs() >= k.2 { return .None }
+                continue
+            }
+            let s: f32 = if k.1 > 0.0 { 1.0 } else { -1.0 }
+            let t = (-k.2 * s - k.0) / k.1
+            if t > enter {
+                enter = t
+                side = k.3.scale(-s)
+            }
+            leave = std.num.min(leave, (k.2 * s - k.0) / k.1)
+        }
+    }
+    if enter < 0.0 || enter > 1.0 || enter >= leave { return .None }
+    .Some((enter, b.outward(side)))
+}
+
+/// What a line or a moving ball ran into. `part` is how far along it got, from 0 to 1. `block` is empty for the ground.
+@derive(Copy)
+pub struct Hit { pub part: f32, pub at: math.Vec3, pub normal: math.Vec3, pub block: Option<u32> = .None }
+
+/// What something stands on. `block` is empty for the ground.
+@derive(Copy)
+pub struct Floor { pub height: f32, pub normal: math.Vec3, pub block: Option<u32> = .None }
+
+/// Build one with `Space.new`. Blocks keep their number from the list that it was made with.
+pub struct Space {
+    pub field: Field
+    pub blocks: Vec<Block>
+    cell: f32
+    x0: f32, z0: f32, wide: i32, deep: i32
+    /// The blocks in each square of ground: `order[start[k]..start[k + 1]]`.
+    start: Vec<u32>, order: Vec<u32>
+}
+
+/// Sorts blocks into squares `cell` metres wide, so that a question only looks at what is near.
+pub fn Space.new(move field: Field, move blocks: Vec<Block>, cell: f32 = 4.0) -> Space {
+    let (x0, z0, x1, z1) = (1.0e30f32, 1.0e30f32, -1.0e30f32, -1.0e30f32)
+    for b in blocks {
+        let r = b.girth()
+        x0 = std.num.min(x0, b.mid.x - r)
+        z0 = std.num.min(z0, b.mid.z - r)
+        x1 = std.num.max(x1, b.mid.x + r)
+        z1 = std.num.max(z1, b.mid.z + r)
+    }
+    if blocks.len() == 0 {
+        x0 = 0.0
+        z0 = 0.0
+        x1 = 0.0
+        z1 = 0.0
+    }
+    // One block far away mustn't make a grid of millions of squares.
+    let side = std.num.max(cell, std.num.max(x1 - x0, z1 - z0) / 1024.0)
+    let s = Space { field: move field, blocks: move blocks, cell: side, x0, z0, wide: ((x1 - x0) / side).to_i32() + 1, deep: ((z1 - z0) / side).to_i32() + 1, start: [], order: [] }
+    let counts: Vec<u32> = Vec.filled((s.wide * s.deep).to_u64() + 1, 0)
+    for b in s.blocks { for k in s.squares(b.mid.x, b.mid.z, b.girth()) { counts[k + 1] += 1 } }
+    for i in 1..counts.len() { counts[i] += counts[i - 1] }
+    s.order = Vec.filled(counts[counts.len() - 1].to_u64(), 0)
+    let next = counts.clone()
+    for i in 0..s.blocks.len() {
+        let b = s.blocks[i]
+        for k in s.squares(b.mid.x, b.mid.z, b.girth()) {
+            s.order[next[k].to_u64()] = i.to_u32()
+            next[k] += 1
+        }
+    }
+    s.start = move counts
+    s
+}
+
+fn Space.column(s: Space, x: f32) -> i32 { ((x - s.x0) / s.cell).floor().to_i32() }
+fn Space.row(s: Space, z: f32) -> i32 { ((z - s.z0) / s.cell).floor().to_i32() }
+
+/// The squares within `r` of a spot, both ways.
+fn Space.squares(s: Space, x: f32, z: f32, r: f32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for j in std.num.max(s.row(z - r), 0)..=std.num.min(s.row(z + r), s.deep - 1) {
+        for i in std.num.max(s.column(x - r), 0)..=std.num.min(s.column(x + r), s.wide - 1) { out.push((j * s.wide + i).to_u64()) }
+    }
+    out
+}
+
+/// The first solid thing on the straight line from `a` to `b`.
+pub fn Space.ray(s: Space, a: math.Vec3, b: math.Vec3) -> Option<Hit> { s.sweep(a, b, 0.0) }
+
+/// The first solid thing that a ball touches on its way from `a` to `b`. Corners count as square, so it may stop a
+/// little early there. What already touches it at `a` doesn't count.
+pub fn Space.sweep(s: Space, a: math.Vec3, b: math.Vec3, radius: f32) -> Option<Hit> {
+    let way = b.sub(a)
+    let best: f32 = 2.0
+    let normal = math.Vec3.Y
+    let block: Option<u32> = .None
+    let far = (way.x * way.x + way.z * way.z).sqrt()
+    // Walk from square to square in the order that the line crosses them.
+    let (i, j) = (s.column(a.x), s.row(a.z))
+    let (di, dj): (i32, i32) = (if way.x > 0.0 { 1 } else { -1 }, if way.z > 0.0 { 1 } else { -1 })
+    let step_x = if way.x.abs() < 1.0e-9 { 1.0e30f32 } else { s.cell / way.x.abs() }
+    let step_z = if way.z.abs() < 1.0e-9 { 1.0e30f32 } else { s.cell / way.z.abs() }
+    let edge_x = s.x0 + (i + (if di > 0 { 1 } else { 0 })).to_f32() * s.cell
+    let edge_z = s.z0 + (j + (if dj > 0 { 1 } else { 0 })).to_f32() * s.cell
+    let next_x = if step_x > 1.0e29 { 1.0e30f32 } else { (edge_x - a.x) / way.x }
+    let next_z = if step_z > 1.0e29 { 1.0e30f32 } else { (edge_z - a.z) / way.z }
+    let near = (radius / s.cell).ceil().to_i32()
+    let left = (far / s.cell).to_i32() * 2 + 4
+    while left > 0 {
+        left -= 1
+        for q in std.num.max(j - near, 0)..=std.num.min(j + near, s.deep - 1) {
+            for p in std.num.max(i - near, 0)..=std.num.min(i + near, s.wide - 1) {
+                let k = (q * s.wide + p).to_u64()
+                for n in s.start[k].to_u64()..s.start[k + 1].to_u64() {
+                    let id = s.order[n]
+                    if s.blocks[id.to_u64()].meets(a, way, radius) is .Some(m) {
+                        if m.0 < best {
+                            best = m.0
+                            normal = m.1
+                            block = .Some(id)
+                        }
+                    }
+                }
+            }
+        }
+        let now = std.num.min(next_x, next_z)
+        // Nothing in later squares can be nearer than this.
+        if now > 1.0 || best <= now { break }
+        if next_x < next_z {
+            i += di
+            next_x += step_x
+        } else {
+            j += dj
+            next_z += step_z
+        }
+    }
+    if s.ground_on(a, way, far, radius, std.num.min(best, 1.0)) is .Some(t) {
+        best = t
+        let p = a.add(way.scale(t))
+        normal = s.field.normal(p.x, p.z)
+        block = .None
+    }
+    if best > 1.0 { return .None }
+    .Some(Hit { part: best, at: a.add(way.scale(best)), normal, block })
+}
+
+/// How far a ball at `p` is above the ground.
+fn Space.over(s: Space, p: math.Vec3, radius: f32) -> f32 { p.y - radius - s.field.height(p.x, p.z) }
+
+/// Where a line goes into the ground, before `most` of it.
+fn Space.ground_on(s: Space, a: math.Vec3, way: math.Vec3, far: f32, radius: f32, most: f32) -> Option<f32> {
+    if s.over(a.add(way.scale(0.0)), radius) <= 0.0 { return .None }
+    let steps = if s.field.heights.len() == 0 { 1u32 } else { std.num.clamp((far * most / s.field.gap() * 2.0).to_u32() + 1, 1, 4096) }
+    let last: f32 = 0.0
+    for i in 1..=steps {
+        let t = most * i.to_f32() / steps.to_f32()
+        if s.over(a.add(way.scale(t)), radius) <= 0.0 {
+            let high = t
+            for _ in 0..14u32 {
+                let mid = (last + high) * 0.5
+                if s.over(a.add(way.scale(mid)), radius) > 0.0 { last = mid } else { high = mid }
+            }
+            return .Some(high)
+        }
+        last = t
+    }
+    .None
+}
+
+/// Whether nothing solid is between two points.
+pub fn Space.clear(s: Space, a: math.Vec3, b: math.Vec3) -> bool { s.ray(a, b).is_none() }
+
+/// Moves an upright body out of everything it is in, sideways. `feet` is where it stands; what is less than `step`
+/// above that can be stepped on, so it doesn't push.
+pub fn Space.push_out(s: Space, feet: math.Vec3, radius: f32, height: f32, step: f32) -> math.Vec3 {
+    let p = feet
+    // Leaving one wall can lead into the next one in a corner.
+    for _ in 0..4u32 {
+        let moved = false
+        for k in s.squares(p.x, p.z, radius) {
+            for n in s.start[k].to_u64()..s.start[k + 1].to_u64() {
+                let b = s.blocks[s.order[n].to_u64()]
+                if b.top() <= p.y + step + 0.001 || b.bottom() >= p.y + height { continue }
+                let d = b.inward(math.Vec3.new(p.x - b.mid.x, 0.0, p.z - b.mid.z))
+                let out = d
+                if b.round {
+                    let away = (d.x * d.x + d.z * d.z).sqrt()
+                    if away >= b.half.x + radius - 0.0005 { continue }
+                    out = if away < 0.0001 { math.Vec3.new(b.half.x + radius, 0.0, 0.0) } else { d.scale((b.half.x + radius) / away) }
+                } else {
+                    // The nearest point of the box; from inside, the nearest side.
+                    let near = math.Vec3.new(std.num.clamp(d.x, -b.half.x, b.half.x), 0.0, std.num.clamp(d.z, -b.half.z, b.half.z))
+                    let gap = d.sub(near)
+                    let away = gap.length()
+                    if away >= radius - 0.0005 { continue }
+                    if away > 0.0001 { out = near.add(gap.scale(radius / away)) }
+                    else if b.half.x - d.x.abs() < b.half.z - d.z.abs() { out.x = if d.x < 0.0 { -(b.half.x + radius) } else { b.half.x + radius } }
+                    else { out.z = if d.z < 0.0 { -(b.half.z + radius) } else { b.half.z + radius } }
+                }
+                let w = b.outward(out)
+                p.x = b.mid.x + w.x
+                p.z = b.mid.z + w.z
+                moved = true
+            }
+        }
+        if !moved { break }
+    }
+    p
+}
+
+/// Whether an upright body fits at `feet` without touching anything higher than `step`.
+pub fn Space.fits(s: Space, feet: math.Vec3, radius: f32, height: f32, step: f32) -> bool {
+    for k in s.squares(feet.x, feet.z, radius) {
+        for n in s.start[k].to_u64()..s.start[k + 1].to_u64() {
+            let b = s.blocks[s.order[n].to_u64()]
+            if b.top() > feet.y + step + 0.001 && b.bottom() < feet.y + height && b.covers(feet.x, feet.z, radius - 0.001) { return false }
+        }
+    }
+    true
+}
+
+/// The highest thing to stand on at a spot that isn't more than `step` above `feet`.
+pub fn Space.floor(s: Space, feet: math.Vec3, step: f32) -> Floor {
+    let best = Floor { height: s.field.height(feet.x, feet.z), normal: s.field.normal(feet.x, feet.z) }
+    for k in s.squares(feet.x, feet.z, 0.0) {
+        for n in s.start[k].to_u64()..s.start[k + 1].to_u64() {
+            let b = s.blocks[s.order[n].to_u64()]
+            let top = b.top()
+            if top > best.height && top <= feet.y + step + 0.001 && b.covers(feet.x, feet.z, 0.0) { best = Floor { height: top, normal: math.Vec3.Y, block: .Some(s.order[n]) } }
+        }
+    }
+    best
+}
+
+/// How high the lowest thing above a body's knees hangs, or a very large number under the open sky.
+pub fn Space.ceiling(s: Space, feet: math.Vec3, radius: f32) -> f32 {
+    let low: f32 = 1.0e30
+    for k in s.squares(feet.x, feet.z, radius) {
+        for n in s.start[k].to_u64()..s.start[k + 1].to_u64() {
+            let b = s.blocks[s.order[n].to_u64()]
+            if b.bottom() > feet.y + 0.5 && b.bottom() < low && b.covers(feet.x, feet.z, radius - 0.001) { low = b.bottom() }
+        }
+    }
+    low
+}

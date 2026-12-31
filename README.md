@@ -21,6 +21,9 @@ change to suit your game. There is no editor and no scene format, and nothing ru
 - **On-screen text and shapes:** any installed Windows font, panels, progress rings and icons
 - **Sound:** up to 40 at once, placed left or right and muffled, plus loops for wind and rain
 - **Input:** keyboard, mouse and wheel, with quick taps never lost
+- **Walking and collision:** bodies that take stairs, slopes and jumps, and rays that say what is in the way
+- **Enemies that hunt:** routes through doors and up stairs, and eyes and ears that notice, remember and forget
+- **Speed tools:** a picture that gets coarser instead of slower, skipping what walls hide, and a timer on the screen
 - **Helpers:** build meshes and paint textures in code, and save any frame as a picture for tests
 
 It is quick. The valley takes the graphics card about 0.4 ms a frame at 1600 x 900 on an RTX 4080 SUPER.
@@ -31,7 +34,7 @@ It's early. Know this before you start:
 
 - **Windows 10 and 11 only**, with a graphics card that supports Direct3D 12.
 - **The interface will change** between versions, and so will Blood. Khaos 0.1.0 is made for Blood 0.0.28.
-- **Not included yet:** physics, animation files, model importers, gamepads, networking and an editor.
+- **Not included yet:** physics for things that roll and tumble, animation files, model importers, gamepads, networking and an editor.
 - It has mainly been run on one PC. Reports from other machines are very welcome.
 
 ## Try it
@@ -61,8 +64,11 @@ Click the window to look around. `W` `A` `S` `D` walks, `Shift` runs, `Space` ju
 | [`hello`](examples/hello/hello.blood) | The smallest game: boxes, a camera and shadows |
 | [`valley`](examples/valley/valley.blood) | Terrain, trees, water, walking, text and sound |
 | [`shader`](examples/shader/shader.blood) | A look of your own |
+| [`hunt`](examples/hunt/hunt.blood) | Something that sees, hears and hunts you through a yard and a house |
 
 ![The hello and shader examples](docs/examples.jpg)
+
+![The hunt example from above: the hunter follows its route to a noise in the house](docs/hunt.jpg)
 
 ## Use it in your game
 
@@ -90,6 +96,13 @@ stage.finish()
 | [`khaos/khaos.blood`](khaos/khaos.blood) | The window, input, and the calls into C |
 | [`khaos/stage.blood`](khaos/stage.blood) | The easy way to draw a frame |
 | [`khaos/camera.blood`](khaos/camera.blood) | The camera, the sun, and what each can see |
+| [`khaos/space.blood`](khaos/space.blood) | What is solid, and rays |
+| [`khaos/walker.blood`](khaos/walker.blood) | Bodies that walk |
+| [`khaos/paths.blood`](khaos/paths.blood) | Finding a way |
+| [`khaos/senses.blood`](khaos/senses.blood) | Seeing, hearing and remembering |
+| [`khaos/cover.blood`](khaos/cover.blood) | Leaving out what walls hide |
+| [`khaos/pace.blood`](khaos/pace.blood) | Keeping the frame rate, and even steps |
+| [`khaos/stats.blood`](khaos/stats.blood) | Times on the screen |
 | [`khaos/geometry.blood`](khaos/geometry.blood) | Building meshes |
 | [`khaos/canvas.blood`](khaos/canvas.blood) | Painting textures |
 | [`khaos/ink.blood`](khaos/ink.blood) | Text and shapes on the screen |

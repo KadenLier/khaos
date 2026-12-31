@@ -164,7 +164,69 @@ and the colour holds the tangent. The comments beside `eng_skins` in
 [`native_win.c`](../khaos/native/native_win.c) and `gear_vs` in [`khaos.hlsl`](../khaos/native/khaos.hlsl) have the
 details.
 
-## 10. Going further
+## 10. Solid things and walking
+
+Put everything solid in one `Space`: the ground as a `Field` of heights, and boxes and posts that stand on it.
+
+```blood
+let blocks: Vec<khaos.Block> = [khaos.Block.box(base, size, yaw), khaos.Block.post(base, 0.3, 4.0)]
+let space = khaos.Space.new(khaos.Field { heights, size: 512.0, samples: 257 }, blocks)
+
+if space.ray(eye, target) is .Some(hit) { /* hit.at, hit.normal, hit.block */ }
+if space.clear(eye, target) { /* nothing in between */ }
+```
+
+`khaos.Field {}` is flat ground at height 0. `sweep` is a ray with a thickness, for cameras and thrown things.
+
+A `Walker` is a body that slides along walls, takes stairs and slopes, and falls off edges. Give it the speed to walk at:
+
+```blood
+let me = khaos.Walker { at: start }
+let hard = me.walk(space, want, if jump { 4.8 } else { 0.0 }, dt)   // how hard it landed, or 0
+```
+
+`Steps` cuts uneven frames into steps of one length, so a game plays the same on every PC.
+
+There are no rolling barrels or ragdolls: things in a `Space` stay where they are.
+
+## 11. Enemies and animals
+
+**Finding a way.** `Paths.new` looks once at where a body fits, and `find` gives the corners to walk to. It knows doors,
+stairs and floors above each other.
+
+```blood
+let paths = khaos.Paths.new(space, low, high, khaos.Agent {}, 0.25)   // cells of 25 cm
+let search = khaos.Search {}                                         // keep it; it saves memory work
+let route = paths.find(mut search, space, from, to)
+```
+
+When there is no way, `route.whole` is false and the route leads as near as it can. `close` shuts a door. Making the paths
+for a yard of 60 by 60 metres takes about 40 ms, so do it while loading. A search right across it took 0.8 ms on average
+on our PC, so let each enemy look for a new way a few times a second, and not all of them in the same frame.
+
+**Seeing and hearing.** A `Mind` is what one of them knows about one target.
+
+```blood
+mind.look(khaos.Sight {}, space, eye, facing, target, dt)
+let _ = mind.hear(space, ear, noise_at, 30.0)             // a noise that carries 30 metres
+match mind.alert { .Calm => .., .Unsure => .., .Sees => .., .Searching => .. }   // go to mind.last
+```
+
+They notice slowly at a distance and quickly up close, lose you behind walls, and search where they last knew you were.
+
+The [`hunt`](../examples/hunt/hunt.blood) example has all of this in one file.
+
+## 12. Staying fast
+
+- **See where the time goes.** `stats.begin(Native.gpu_ms())` each frame, `stats.start("animals")` and `stats.stop()` around
+  a part, and `stats.draw(mut ink, 20.0, 20.0)`. "slowest 1%" is what stutter feels like.
+- **Let the picture get coarser instead of slower.** `Native.scale(pace.next(Native.gpu_ms()))` with a `khaos.Pace {}` draws the
+  world with fewer pixels when the graphics card can't keep up, and goes back when it can. Text stays sharp. How much it
+  helps depends on the scene: it does nothing for shadows or for what the processor does.
+- **Leave out what walls hide.** `stage.cover = khaos.Cover.new(space, cam.pos)` after `stage.begin`. It helps in towns and
+  indoors and costs a little in the open, so measure. Only use blocks that are drawn solid.
+
+## 13. Going further
 
 - **Skip `Stage`** when you want full control. Fill a list of `khaos.Draw`, sorted by view, and call `Native.render`.
   `Camera.eye` and `Camera.shadow_eye` tell you what each view can see.

@@ -1,0 +1,293 @@
+/// Finding a way on foot: through doors, up stairs and round houses. `Paths.new` looks once at where a body fits;
+/// after that, asking for a route is quick.
+namespace khaos
+
+/// Who walks. Someone wider or taller needs their own `Paths`.
+@derive(Copy)
+pub struct Agent { pub radius: f32 = 0.30, pub height: f32 = 1.80, pub step: f32 = 0.40, pub slope: f32 = 0.80 }
+
+const NOWHERE: u32 = 4294967295
+
+/// Spots to stand on, in squares. A square can have several above each other, such as the floors of a house.
+pub struct Paths {
+    pub cell: f32
+    who: Agent
+    x0: f32, z0: f32, wide: i32, deep: i32
+    /// The spots in each square: `start[k]..start[k + 1]`.
+    start: Vec<u32>
+    spots: Vec<math.Vec3>
+    /// Eight for each spot: the spot next to it each way, or `NOWHERE`. The straight ones come first.
+    links: Vec<u32>
+    shut: Vec<bool>
+}
+
+const WAYS: [(i32, i32); 8] = [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, 1), (-1, -1), (1, -1)]
+
+/// Looks at the ground from corner `low` to corner `high`; only their x and z count. Smaller cells find narrower ways
+/// but take longer. Doorways should be at least two cells wider than the body.
+pub fn Paths.new(s: Space, low: math.Vec3, high: math.Vec3, who: Agent = Agent {}, cell: f32 = 0.35) -> Paths {
+    let p = Paths { cell, who, x0: low.x, z0: low.z, wide: std.num.max(((high.x - low.x) / cell).to_i32(), 1), deep: std.num.max(((high.z - low.z) / cell).to_i32(), 1), start: [0], spots: [], links: [], shut: [] }
+    let level = who.slope.cos()
+    for j in 0..p.deep {
+        for i in 0..p.wide {
+            let x = p.x0 + (i.to_f32() + 0.5) * cell
+            let z = p.z0 + (j.to_f32() + 0.5) * cell
+            let here: Vec<f32> = []
+            if s.field.normal(x, z).y >= level { here.push(s.field.height(x, z)) }
+            let ground = s.field.height(x, z)
+            for k in s.squares(x, z, 0.0) {
+                for n in s.start[k].to_u64()..s.start[k + 1].to_u64() {
+                    let b = s.blocks[s.order[n].to_u64()]
+                    if b.top() > ground && b.covers(x, z, 0.0) { here.push(b.top()) }
+                }
+            }
+            let first = p.spots.len()
+            for y in here {
+                let spot = math.Vec3.new(x, y, z)
+                let twice = false
+                for t in first..p.spots.len() { if (p.spots[t].y - y).abs() < 0.05 { twice = true } }
+                if !twice && s.fits(spot, who.radius, who.height, who.step) { p.spots.push(spot) }
+            }
+            p.start.push(p.spots.len().to_u32())
+        }
+    }
+    p.links = Vec.filled(p.spots.len() * 8, NOWHERE)
+    p.shut = Vec.filled(p.spots.len(), false)
+    for j in 0..p.deep {
+        for i in 0..p.wide {
+            let k = (j * p.wide + i).to_u64()
+            for a in p.start[k].to_u64()..p.start[k + 1].to_u64() {
+                for w in 0..4u64 {
+                    let b = p.beside(i + WAYS[w].0, j + WAYS[w].1, p.spots[a].y, who.step)
+                    if b != NOWHERE && who.passes(s, p.spots[a], p.spots[b.to_u64()]) { p.links[a * 8 + w] = b }
+                }
+            }
+        }
+    }
+    // Go across a corner only where both ways around it are open.
+    for a in 0..p.spots.len() {
+        for w in 4..8u64 {
+            let one = p.links[a * 8 + w - 4]
+            let two = p.links[a * 8 + (w - 3) % 4]
+            if one == NOWHERE || two == NOWHERE { continue }
+            let end = p.links[one.to_u64() * 8 + (w - 3) % 4]
+            if end != NOWHERE && end == p.links[two.to_u64() * 8 + w - 4] && who.passes(s, p.spots[a], p.spots[end.to_u64()]) { p.links[a * 8 + w] = end }
+        }
+    }
+    p
+}
+
+/// Whether a body fits halfway between two places next to each other.
+fn Agent.passes(w: Agent, s: Space, a: math.Vec3, b: math.Vec3) -> bool {
+    let mid = a.lerp(b, 0.5)
+    mid.y = std.num.max(a.y, b.y)
+    s.fits(mid, w.radius, w.height, w.step)
+}
+
+/// How many spots it knows.
+pub fn Paths.size(p: Paths) -> u64 { p.spots.len() }
+
+/// The spot in a square that is nearest in height, within one step.
+fn Paths.beside(p: Paths, i: i32, j: i32, y: f32, step: f32) -> u32 {
+    if i < 0 || j < 0 || i >= p.wide || j >= p.deep { return NOWHERE }
+    let k = (j * p.wide + i).to_u64()
+    let best = NOWHERE
+    let gap = step + 0.001
+    for a in p.start[k]..p.start[k + 1] {
+        let d = (p.spots[a.to_u64()].y - y).abs()
+        if d < gap {
+            gap = d
+            best = a
+        }
+    }
+    best
+}
+
+/// The open spot nearest to a place, at most `reach` metres to the side.
+fn Paths.near(p: Paths, at: math.Vec3, reach: f32) -> u32 {
+    let (i, j) = (((at.x - p.x0) / p.cell).floor().to_i32(), ((at.z - p.z0) / p.cell).floor().to_i32())
+    let r = (reach / p.cell).ceil().to_i32()
+    let best = NOWHERE
+    let gap: f32 = 1.0e30
+    for q in std.num.max(j - r, 0)..=std.num.min(j + r, p.deep - 1) {
+        for o in std.num.max(i - r, 0)..=std.num.min(i + r, p.wide - 1) {
+            let k = (q * p.wide + o).to_u64()
+            for a in p.start[k]..p.start[k + 1] {
+                let d = p.spots[a.to_u64()].sub(at)
+                // Another storey is further than it looks.
+                let far = d.x * d.x + d.z * d.z + d.y * d.y * 4.0
+                if far < gap && !p.shut[a.to_u64()] {
+                    gap = far
+                    best = a
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Closes or opens everything within `radius` of a place, for doors and things that get moved.
+pub fn Paths.close(mut p: Paths, at: math.Vec3, radius: f32, closed: bool) {
+    for a in 0..p.spots.len() {
+        let d = p.spots[a].sub(at)
+        if d.x * d.x + d.z * d.z <= radius * radius && d.y.abs() < 1.5 { p.shut[a] = closed }
+    }
+}
+
+/// Room to think in. Keep one and use it for every search, so that a search doesn't have to ask for memory.
+pub struct Search { cost: Vec<f32> = [], from: Vec<u32> = [], seen: Vec<u32> = [], turn: u32 = 0, heap: Vec<(f32, u32)> = [] }
+
+fn Search.push(mut s: Search, cost: f32, a: u32) {
+    s.heap.push((cost, a))
+    let i = s.heap.len() - 1
+    while i > 0 {
+        let up = (i - 1) / 2
+        if s.heap[up].0 <= s.heap[i].0 { break }
+        let t = s.heap[up]
+        s.heap[up] = s.heap[i]
+        s.heap[i] = t
+        i = up
+    }
+}
+
+fn Search.pop(mut s: Search) -> Option<(f32, u32)> {
+    let n = s.heap.len()
+    if n == 0 { return .None }
+    let top = s.heap[0]
+    s.heap[0] = s.heap[n - 1]
+    s.heap.truncate(n - 1)
+    let i: u64 = 0
+    loop {
+        let least = i
+        for c in [i * 2 + 1, i * 2 + 2] { if c < s.heap.len() && s.heap[c].0 < s.heap[least].0 { least = c } }
+        if least == i { break }
+        let t = s.heap[least]
+        s.heap[least] = s.heap[i]
+        s.heap[i] = t
+        i = least
+    }
+    .Some(top)
+}
+
+/// Corners to walk to one after the other. When `whole` is false there was no way all the way there, or it was too
+/// far, and this one leads as near as it could.
+pub struct Route { pub points: Vec<math.Vec3> = [], pub whole: bool = false }
+
+pub fn Route.length(r: Route) -> f32 {
+    let far: f32 = 0.0
+    for i in 1..r.points.len() { far += r.points[i].distance(r.points[i - 1]) }
+    far
+}
+
+/// The shortest that a way between two spots could be, going only straight and across corners.
+fn at_least(a: math.Vec3, b: math.Vec3) -> f32 {
+    let (x, z) = ((a.x - b.x).abs(), (a.z - b.z).abs())
+    std.num.max(x, z) + std.num.min(x, z) * 0.41421
+}
+
+/// A short way on foot, with the needless corners taken out. `most` is how many spots it may look at, which keeps
+/// a hopeless search short. `space` is the one it was made from. No points at all means that `from` or `to` is nowhere near a place to stand.
+pub fn Paths.find(p: Paths, mut s: Search, space: Space, from: math.Vec3, to: math.Vec3, most: u32 = 60000) -> Route {
+    let (a, b) = (p.near(from, 1.2), p.near(to, 1.2))
+    if a == NOWHERE || b == NOWHERE { return Route {} }
+    if s.seen.len() != p.spots.len() {
+        s.seen = Vec.filled(p.spots.len(), 0)
+        s.cost = Vec.filled(p.spots.len(), 0.0)
+        s.from = Vec.filled(p.spots.len(), NOWHERE)
+        s.turn = 0
+    }
+    s.turn += 1
+    s.heap.clear()
+    let goal = p.spots[b.to_u64()]
+    s.seen[a.to_u64()] = s.turn
+    s.cost[a.to_u64()] = 0.0
+    s.from[a.to_u64()] = NOWHERE
+    s.push(at_least(p.spots[a.to_u64()], goal), a)
+    let nearest = a
+    let gap = p.spots[a.to_u64()].distance(goal)
+    let looked: u32 = 0
+    while s.pop() is .Some(top) {
+        let k = top.1.to_u64()
+        // It was found again on a shorter way since.
+        if top.0 > s.cost[k] + at_least(p.spots[k], goal) + 0.001 { continue }
+        let left = p.spots[k].distance(goal)
+        if left < gap {
+            gap = left
+            nearest = top.1
+        }
+        if top.1 == b || looked >= most { break }
+        looked += 1
+        for w in 0..8u64 {
+            let n = p.links[k * 8 + w]
+            if n == NOWHERE || p.shut[n.to_u64()] { continue }
+            let next = n.to_u64()
+            let cost = s.cost[k] + p.spots[k].distance(p.spots[next])
+            if s.seen[next] == s.turn && s.cost[next] <= cost + 0.0001 { continue }
+            s.seen[next] = s.turn
+            s.cost[next] = cost
+            s.from[next] = top.1
+            s.push(cost + at_least(p.spots[next], goal), n)
+        }
+    }
+    let back: Vec<u32> = []
+    let at = nearest
+    while at != NOWHERE {
+        back.push(at)
+        at = s.from[at.to_u64()]
+    }
+    let points: Vec<math.Vec3> = [p.spots[a.to_u64()]]
+    let corner = back.len() - 1
+    while corner > 0 {
+        // As far as a straight walk goes: twice as far each time while that works, then halfway between.
+        let good: u64 = 1
+        let bad = corner + 1
+        let jump: u64 = 2
+        while jump <= corner && p.straight(space, back[corner], back[corner - jump]) {
+            good = jump
+            jump = if jump < corner { std.num.min(jump * 2, corner) } else { corner + 1 }
+        }
+        if jump <= corner { bad = jump }
+        while bad - good > 1 && good < corner {
+            let mid = (good + bad) / 2
+            if p.straight(space, back[corner], back[corner - mid]) { good = mid } else { bad = mid }
+        }
+        let next = corner - good
+        points.push(p.spots[back[next].to_u64()])
+        corner = next
+    }
+    // Squares are coarse, so end exactly at the target when there is room.
+    let end = math.Vec3.new(to.x, goal.y, to.z)
+    let n = points.len()
+    if nearest == b && n > 1 && end.distance(goal) < p.cell && space.fits(end, p.who.radius, p.who.height, p.who.step) && p.who.passes(space, goal, end) { points[n - 1] = end }
+    Route { points: move points, whole: nearest == b }
+}
+
+/// Whether the straight line between two spots stays on open spots that lead to each other.
+fn Paths.straight(p: Paths, space: Space, a: u32, b: u32) -> bool {
+    let (from, to) = (p.spots[a.to_u64()], p.spots[b.to_u64()])
+    let (dx, dz) = (to.x - from.x, to.z - from.z)
+    let (nx, nz) = ((dx.abs() / p.cell).round().to_i32(), (dz.abs() / p.cell).round().to_i32())
+    let (ix, iz): (i32, i32) = (0, 0)
+    let at = a
+    let last = from
+    let long = std.num.max(dx * dx + dz * dz, 0.000001)
+    while ix < nx || iz < nz {
+        // Which edge of the square the line crosses first.
+        let across = (2 * ix + 1) * nz
+        let along = (2 * iz + 1) * nx
+        let way: u64 = if across == along { if dx > 0.0 { if dz > 0.0 { 4 } else { 7 } } else if dz > 0.0 { 5 } else { 6 } }
+            else if across < along { if dx > 0.0 { 0 } else { 2 } }
+            else if dz > 0.0 { 1 } else { 3 }
+        if across <= along { ix += 1 }
+        if along <= across { iz += 1 }
+        at = p.links[at.to_u64() * 8 + way]
+        if at == NOWHERE || p.shut[at.to_u64()] { return false }
+        // The line runs beside the middle of the square, where there can be less room.
+        let mid = p.spots[at.to_u64()]
+        let t = std.num.clamp(((mid.x - from.x) * dx + (mid.z - from.z) * dz) / long, 0.0, 1.0)
+        let here = math.Vec3.new(from.x + dx * t, mid.y, from.z + dz * t)
+        if !space.fits(here, p.who.radius, p.who.height, p.who.step) || !p.who.passes(space, last, here) { return false }
+        last = here
+    }
+    at == b
+}

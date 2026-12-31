@@ -1,0 +1,8 @@
+Package {
+    name: "hunt"
+    entry: "hunt.main"
+    deps: [
+        Dep { name: "khaos", allow_ffi: true },
+        Dep { name: "math", source: .Blood, caps: [] },
+    ]
+}

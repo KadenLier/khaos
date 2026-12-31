@@ -1,0 +1,65 @@
+/// Keeping time: a picture that gets a little coarser instead of slower, and steps of the same length for the
+/// things that need them.
+namespace khaos
+
+/// Picks how sharply to draw the world so that the graphics card stays within `budget` milliseconds. Text and
+/// shapes always stay sharp. Every frame: `Native.scale(pace.next(Native.gpu_ms()))`.
+pub struct Pace {
+    /// 14 leaves some room at 60 frames a second, and 6 does at 144.
+    pub budget: f32 = 14.0
+    /// The coarsest and sharpest that it may pick. 0.5 is half as many pixels each way.
+    pub low: f32 = 0.5
+    pub high: f32 = 1.0
+    pub scale: f32 = 1.0
+    last: Vec<f32> = []
+    over: u32 = 0
+    wait: u32 = 0
+}
+
+/// Times arrive a few frames late, so nothing is judged until the last change has reached them.
+const LATE: u32 = 4
+const HISTORY: u64 = 12
+
+pub fn Pace.next(mut p: Pace, gpu_ms: f32) -> f32 {
+    if p.wait > 0 {
+        p.wait -= 1
+        return p.scale
+    }
+    if gpu_ms <= 0.0 { return p.scale }
+    p.last.push(gpu_ms)
+    p.over = if gpu_ms > p.budget { p.over + 1 } else { 0 }
+    let want = p.scale
+    if p.over >= 2 {
+        // Late twice in a row: go straight to what should fit. Time goes with the number of pixels, at most.
+        want = p.scale * std.num.clamp(p.budget * 0.88 / gpu_ms, 0.4, 0.97).sqrt()
+    } else if p.last.len() >= HISTORY {
+        // The slowest of the last few must leave room before it gets sharper again.
+        let worst: f32 = 0.0
+        for v in p.last { worst = std.num.max(worst, v) }
+        if worst < p.budget * 0.80 { want = p.scale * std.num.clamp((p.budget * 0.90 / worst).sqrt(), 1.0, 1.06) }
+        p.last.clear()
+    }
+    want = std.num.clamp(want, p.low, p.high)
+    if (want - p.scale).abs() > 0.012 || (want != p.scale && (want == p.high || want == p.low)) {
+        p.scale = want
+        p.last.clear()
+        p.over = 0
+        p.wait = LATE
+    }
+    p.scale
+}
+
+/// Turns uneven frames into steps of one length, so that a game plays the same on every PC.
+@derive(Copy)
+pub struct Steps { pub each: f32 = 0.0166667, left: f32 = 0.0 }
+
+/// How many steps to do in this frame. After a long stop it lets time go instead of trying to catch up.
+pub fn Steps.count(mut s: Steps, dt: f32) -> u32 {
+    s.left = std.num.min(s.left + std.num.max(dt, 0.0), s.each * 8.0)
+    let n = ((s.left + 0.000001) / s.each).to_u32()
+    s.left = std.num.max(s.left - n.to_f32() * s.each, 0.0)
+    n
+}
+
+/// How far the picture is between the last step and the next, from 0 to 1. Draw things that far along.
+pub fn Steps.part(s: Steps) -> f32 { s.left / s.each }

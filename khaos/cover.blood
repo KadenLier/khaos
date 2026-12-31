@@ -1,0 +1,96 @@
+/// Leaves out what is completely hidden behind walls, so that the graphics card never hears about it.
+namespace khaos
+
+/// The part of the world behind one box, as planes that all face into it.
+struct Behind { planes: Vec<math.Vec4> }
+
+/// Made once a frame from the biggest boxes near the camera. An empty one hides nothing.
+pub struct Cover { behind: Vec<Behind> = [] }
+
+/// Picks the `most` boxes that hide the most, out to `reach` metres. Only give it boxes that are drawn solid: anything
+/// with holes in it would hide what can be seen through them.
+pub fn Cover.new(space: Space, eye: math.Vec3, most: u32 = 12, reach: f32 = 50.0) -> Cover {
+    let best: Vec<(f32, u32)> = []
+    let marks: Vec<bool> = Vec.filled(space.blocks.len(), false)
+    for k in space.squares(eye.x, eye.z, reach) {
+        for n in space.start[k].to_u64()..space.start[k + 1].to_u64() {
+            let id = space.order[n]
+            if marks[id.to_u64()] { continue }
+            marks[id.to_u64()] = true
+            let b = space.blocks[id.to_u64()]
+            if b.round { continue }
+            let p = b.inward(eye.sub(b.mid))
+            let h = b.half
+            // How big it looks: each side that can be seen, turned towards the eye.
+            let out = math.Vec3.new(std.num.max(p.x.abs() - h.x, 0.0), std.num.max(p.y.abs() - h.y, 0.0), std.num.max(p.z.abs() - h.z, 0.0))
+            let far = out.length()
+            if far < 0.12 || far > reach { continue }
+            let size = (h.y * h.z * out.x + h.x * h.z * out.y + h.x * h.y * out.z) / (far * far * far)
+            if size < 0.02 { continue }
+            let i = best.len()
+            if i < most.to_u64() { best.push((size, id)) }
+            else if best[i - 1].0 < size {
+                i -= 1
+                best[i] = (size, id)
+            } else { continue }
+            while i > 0 && best[i - 1].0 < best[i].0 {
+                let t = best[i - 1]
+                best[i - 1] = best[i]
+                best[i] = t
+                i -= 1
+            }
+        }
+    }
+    Cover { behind: [space.blocks[b.1.to_u64()].behind(eye) for b in best] }
+}
+
+/// A plane through `on` that faces along `n`, both in the box's own directions.
+fn Block.plane(b: Block, n: math.Vec3, on: math.Vec3) -> math.Vec4 {
+    let w = b.outward(n)
+    w.extend(-w.dot(b.mid.add(b.outward(on))))
+}
+
+/// The planes around what `eye` can't see because of a box.
+fn Block.behind(b: Block, eye: math.Vec3) -> Behind {
+    let p = b.inward(eye.sub(b.mid))
+    let axes = [math.Vec3.X, math.Vec3.Y, math.Vec3.Z]
+    let size = [b.half.x, b.half.y, b.half.z]
+    let at = [p.x, p.y, p.z]
+    let planes: Vec<math.Vec4> = []
+    for i in 0..3u64 {
+        // Behind each side that faces the eye.
+        if at[i].abs() > size[i] {
+            let s: f32 = if at[i] > 0.0 { 1.0 } else { -1.0 }
+            planes.push(b.plane(axes[i].scale(-s), axes[i].scale(s * size[i])))
+        }
+        // Inside each edge where a side that faces the eye meets one that doesn't.
+        for j in (i + 1)..3u64 {
+            let k = 3 - i - j
+            for si in [-1.0f32, 1.0] {
+                for sj in [-1.0f32, 1.0] {
+                    if (at[i] * si > size[i]) == (at[j] * sj > size[j]) { continue }
+                    let on = axes[i].scale(si * size[i]).add(axes[j].scale(sj * size[j]))
+                    let n = axes[k].cross(on.sub(p)).normalize_or_zero()
+                    // The box's own middle is on the inside.
+                    planes.push(b.plane(if n.dot(on) > 0.0 { n.scale(-1.0) } else { n }, on))
+                }
+            }
+        }
+    }
+    Behind { planes }
+}
+
+/// Whether a ball is completely behind one of the boxes. It never says yes to something that shows.
+pub fn Cover.hides(c: Cover, p: math.Vec3, radius: f32) -> bool {
+    for b in c.behind {
+        let inside = true
+        for q in b.planes {
+            if q.x * p.x + q.y * p.y + q.z * p.z + q.w < radius {
+                inside = false
+                break
+            }
+        }
+        if inside { return true }
+    }
+    false
+}

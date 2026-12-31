@@ -228,6 +228,9 @@ pub extern service Native {
     fn ambient(slot: u32, sound: u32, volume: f32, open: f32) = "eng_loop"
     /// How long the graphics card took over a recent frame.
     fn gpu_ms() -> f32 = "eng_gpu_ms"
+    /// Draws the world with fewer pixels and stretches it, from the next frame on: 0.5 is half as many each way,
+    /// and 1 is normal. Ink stays sharp. See `Pace`, which picks this by itself.
+    fn scale(size: f32) = "eng_scale"
     /// Prepares every way of drawing now, so that nothing stutters the first time it is seen.
     fn warm() -> i32 = "eng_warm"
     fn card(mut name: [u8]) -> i32 = "eng_card"

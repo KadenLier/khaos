@@ -1,0 +1,102 @@
+/// A body that walks: it slides along walls, steps up kerbs and stairs, stays on slopes and falls off edges.
+namespace khaos
+
+/// Set `at` to where its feet start. The rest has values for a grown person.
+@derive(Copy)
+pub struct Walker {
+    pub at: math.Vec3
+    pub speed: math.Vec3 = math.Vec3.ZERO
+    pub radius: f32 = 0.30
+    pub height: f32 = 1.80
+    /// The highest thing to walk up onto without jumping.
+    pub step: f32 = 0.40
+    /// The steepest ground to walk up, in radians. It slides down anything steeper.
+    pub slope: f32 = 0.80
+    pub gravity: f32 = 14.0
+    /// How quickly it gets to the speed it wants, on the ground and in the air, in metres a second each second.
+    pub grip: f32 = 45.0
+    pub air_grip: f32 = 6.0
+    pub grounded: bool = false
+    /// Seconds since it last stood on something. A jump still works for a moment after an edge.
+    pub falling: f32 = 0.0
+}
+
+const LATE_JUMP: f32 = 0.10
+
+/// Moves for `dt` seconds. `want` is the speed to walk at, sideways only. `jump` is the speed to leave the ground
+/// with, or 0. Returns how hard it landed, in metres a second, or 0.
+pub fn Walker.walk(mut w: Walker, s: Space, want: math.Vec3, jump: f32, dt: f32) -> f32 {
+    if jump > 0.0 && (w.grounded || w.falling < LATE_JUMP) && w.speed.y < 0.5 {
+        w.speed.y = jump
+        w.grounded = false
+        w.falling = LATE_JUMP
+    }
+    // Short moves, so that nothing thin is ever jumped over.
+    let time = std.num.clamp(dt, 0.0, 0.25)
+    let fast = std.num.max(w.speed.length(), want.length()) + w.gravity * time
+    let parts = std.num.clamp((time * std.num.max(60.0, fast / (w.radius * 0.6))).ceil().to_u32(), 1, 64)
+    let landed: f32 = 0.0
+    for _ in 0..parts { landed = std.num.max(landed, w.part(s, want, time / parts.to_f32())) }
+    landed
+}
+
+fn Walker.part(mut w: Walker, s: Space, want: math.Vec3, dt: f32) -> f32 {
+    // Towards the wanted speed.
+    let gap = math.Vec3.new(want.x - w.speed.x, 0.0, want.z - w.speed.z)
+    let most = (if w.grounded { w.grip } else { w.air_grip }) * dt
+    let need = gap.length()
+    let add = if need <= most { gap } else { gap.scale(most / need) }
+    w.speed.x += add.x
+    w.speed.z += add.z
+
+    let from = w.at
+    let to = from.add(math.Vec3.new(w.speed.x * dt, 0.0, w.speed.z * dt))
+    to = s.push_out(to, w.radius, w.height, if w.grounded { w.step } else { 0.02 })
+    let floor = s.floor(to, if w.grounded { w.step } else { 0.02 })
+    let steep = floor.block.is_none() && floor.normal.y < w.slope.cos()
+    // Too steep to go up, no room above the step, or still in a wall: stay, but let the rest of the move happen.
+    if (steep && floor.height > from.y + 0.0001) || floor.height + w.height > s.ceiling(to, w.radius) || !s.fits(to, w.radius - 0.02, w.height, if w.grounded { w.step } else { 0.02 }) {
+        to = from
+        floor = s.floor(to, if w.grounded { w.step } else { 0.02 })
+        w.speed.x = 0.0
+        w.speed.z = 0.0
+    } else if dt > 0.0 {
+        // A wall takes away the speed that goes into it.
+        w.speed.x = (to.x - from.x) / dt
+        w.speed.z = (to.z - from.z) / dt
+    }
+    w.at.x = to.x
+    w.at.z = to.z
+
+    if w.grounded && !steep && floor.height >= w.at.y - w.step {
+        w.at.y = floor.height
+        w.speed.y = 0.0
+        w.falling = 0.0
+        return 0.0
+    }
+    w.grounded = false
+    w.falling += dt
+    w.speed.y -= w.gravity * dt
+    if steep && w.at.y <= floor.height + 0.05 {
+        // Down the slope.
+        w.speed.x += floor.normal.x * w.gravity * dt
+        w.speed.z += floor.normal.z * w.gravity * dt
+    }
+    let y = w.at.y + w.speed.y * dt
+    let roof = s.ceiling(w.at, w.radius) - w.height
+    if y > roof {
+        y = std.num.max(roof, w.at.y - w.gravity * dt * dt)
+        w.speed.y = std.num.min(w.speed.y, 0.0)
+    }
+    if y > floor.height {
+        w.at.y = y
+        return 0.0
+    }
+    let hard = std.num.max(-w.speed.y, 0.0)
+    w.at.y = floor.height
+    w.speed.y = 0.0
+    if steep { return 0.0 }
+    w.grounded = true
+    w.falling = 0.0
+    hard
+}
