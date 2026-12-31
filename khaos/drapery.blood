@@ -1,0 +1,81 @@
+/// Continuous fabric grids. Use surface tangents across the folds instead of
+/// projecting an upward normal onto the vertical parts of the hems.
+namespace khaos
+
+fn Interior.textile(k: Interior, mut g: Geometry, nx: u32, nz: u32, sheet: Vec<math.Vec3>, width: f32, length: f32, p: Paint) {
+    let stride = nx+1
+    for j in 0..=nz {
+        for i in 0..=nx {
+            let q = (j*stride+i).to_u64()
+            let left = if i==0 { q } else { q-1 }
+            let right = if i==nx { q } else { q+1 }
+            let back = if j==0 { q } else { q-stride.to_u64() }
+            let front = if j==nz { q } else { q+stride.to_u64() }
+            let n = sheet[front].sub(sheet[back]).cross(sheet[right].sub(sheet[left])).normalize_or_zero()
+            let col = p
+            if i==0 || j==0 || i==nx || j==nz { col.color = col.color.scale(0.63) }
+            let v = g.vertex(sheet[q],n,width*i.to_f32()/nx.to_f32(),length*j.to_f32()/nz.to_f32(),col)
+            if i>0 && j>0 {
+                g.triangle(v-stride-1,v-1,v)
+                g.triangle(v-stride-1,v,v-stride)
+            }
+        }
+    }
+}
+
+/// Linen over a 1.31 by 0.86 m table. Origin on the table top.
+pub fn Interior.tablecloth(k: Interior, mut g: Geometry, layer: u32) {
+    let sheet: Vec<math.Vec3> = []
+    for j in 0..=22u32 {
+        let v = (j.to_f32()-11.0)/8.0
+        let z = std.num.clamp(v,-1.0,1.0)*0.433
+        let b = std.num.max(0.0,v.abs()-1.0)*2.666667
+        for i in 0..=30u32 {
+            let u = (i.to_f32()-15.0)/12.0
+            let x = std.num.clamp(u,-1.0,1.0)*0.658
+            let a = std.num.max(0.0,u.abs()-1.0)*4.0
+            let fall = (a*a+b*b).sqrt()
+            let pleat = (v*17.0+u*22.0+fall*0.9).sin()
+            let pull = 0.052+0.029*pleat+0.045*a*b
+            let y = 0.005-fall*(0.214+0.028*(x*6.1+z*5.2).cos()+0.009*pleat)
+            sheet.push(k.point(x*(1.0+a*pull),y,z*(1.0+b*pull)))
+        }
+    }
+    k.textile(mut g,30,22,sheet,0.91,0.675,k.pigment(0.62,0.51,0.39,layer))
+}
+
+/// Piped pillow and turned-down blanket. The mattress top is 0.26 m above
+/// the anchor. The foot (+Z) stays clear of a rail at Z=1.0.
+pub fn Interior.bedding(k: Interior, mut g: Geometry) {
+    let cream = k.pigment(0.66,0.57,0.41,k.cloth)
+    let pillow = k.offset(0.018,0.26,-0.709,-0.063)
+    pillow.board(mut g,0.0,0.695,0.353,0.051,0.058,cream)
+    let pad: Vec<math.Vec3> = []
+    for j in 0..=10u32 {
+        let z = j.to_f32()/5.0-1.0
+        for i in 0..=16u32 {
+            let x = i.to_f32()/8.0-1.0
+            let dome = ((1.0-x*x)*(1.0-z*z)).sqrt()
+            let crease = (z*11.0+x*4.0).sin()*x*x*0.015
+            pad.push(pillow.point(x*(0.357-0.018*z*z),0.046+dome*(0.112+crease-0.019*(x*4.0).cos()),z*(0.185-0.018*x*x)))
+        }
+    }
+    k.textile(mut g,16,10,pad,0.72,0.37,cream)
+    let quilt: Vec<math.Vec3> = []
+    for j in 0..=26u32 {
+        let v = j.to_f32()/26.0
+        for i in 0..=24u32 {
+            let u = (i.to_f32()-12.0)/10.0
+            let side = std.num.max(0.0,u.abs()-1.0)*5.0
+            let x = std.num.clamp(u,-1.0,1.0)*0.477
+            let crease = (u*13.0+(v*9.0).sin()*2.1+v*3.9).sin()
+            let seam = (v*31.41593+0.79*u).cos()
+            let turn = if j==3 || j==4 { 0.037f32 } else { 0.0 }
+            let end = if j==0 || j==26 { 0.105f32 } else { 0.0 }
+            let y = 0.351+turn+0.017*crease-0.013*seam-0.037*x*x-0.013*(u*4.7+v*9.3).cos()
+            let drop = side*(0.192+0.064*(v*4.3+u).sin()+0.034*crease)
+            quilt.push(k.point(x+u*side*(0.032+0.018*seam),std.num.max(0.052,y-end-drop),-0.431+1.37*v+0.046*(1.0-v)*(u*3.0).sin()))
+        }
+    }
+    k.textile(mut g,24,26,quilt,1.38,1.47,Paint {color:k.stain.scale(k.gain),layer:k.cloth})
+}

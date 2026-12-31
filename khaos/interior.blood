@@ -1,0 +1,115 @@
+/// Optional metre-scale furniture. Anchors are bottom centres, +Y up, +Z forward.
+/// The caller chooses material layers; no renderer or scene dependency.
+namespace khaos
+
+@derive(Copy)
+pub struct Interior {
+    pub base: math.Vec3, pub yaw: f32 = 0.0, pub gain: f32 = 1.0
+    pub timber: u32 = 0, pub glaze: u32 = 0, pub cloth: u32 = 0, pub paper: u32 = 0, pub photo: u32 = 0
+    pub stain: math.Vec3 = math.Vec3.ONE, pub tipped: bool = false
+}
+
+fn Interior.point(k: Interior, x: f32, y: f32, z: f32) -> math.Vec3 {
+    let h = if k.tipped { 0.244-z } else { y }
+    let d = if k.tipped { y-0.457 } else { z }
+    k.base.add(math.Vec3.new(x*k.yaw.cos()+d*k.yaw.sin(),h,d*k.yaw.cos()-x*k.yaw.sin()))
+}
+
+/// Move the anchor in the parent's coordinates; rotate around the new anchor.
+pub fn Interior.offset(k: Interior, x: f32, y: f32, z: f32, angle: f32) -> Interior {
+    let child = k
+    child.base = k.point(x,y,z)
+    child.yaw += angle
+    child
+}
+
+fn Interior.pigment(k: Interior, r: f32, g: f32, b: f32, layer: u32) -> Paint {
+    Paint { color: math.Vec3.new(r,g,b).scale(k.gain), layer }
+}
+
+fn Interior.rod(k: Interior, mut g: Geometry, x: f32, y: f32, z: f32, a: f32, b: f32, c: f32, r: f32, s: f32, p: Paint) {
+    g.limb(k.point(x,y,z),k.point(a,b,c),r,s,8,p)
+}
+
+// A solid with radiused corners, rolled lip and closed underside. Arc centres
+// stay fixed through the bevel so straight stretches have parallel highlights.
+fn Interior.board(k: Interior, mut g: Geometry, y: f32, w: f32, d: f32, h: f32, radius: f32, p: Paint) {
+    let bevel = std.num.min(radius*0.58,h*0.27)
+    let start = g.verts.len().to_u32()
+    for row in 0..4u32 {
+        let inset = row == 0 || row == 3
+        let arc = if inset { radius-bevel } else { radius }
+        let level = if row == 0 { y } else if row == 1 { y+bevel } else if row == 2 { y+h-bevel } else { y+h }
+        for i in 0..16u32 {
+            let corner = i / 4
+            let a = (corner.to_f32()+(i%4).to_f32()/3.0)*1.5707963
+            let u = if corner == 0 || corner == 3 { 1.0f32 } else { -1.0 }
+            let v = if corner < 2 { 1.0f32 } else { -1.0 }
+            let x = u*(w*0.5-radius)+arc*a.cos()
+            let z = v*(d*0.5-radius)+arc*a.sin()
+            let ny = if row == 0 { -1.0f32 } else if row == 3 { 1.0 } else { 0.0 }
+            let side = if inset { 0.0f32 } else { 1.0 }
+            let n = k.point(side*a.cos(),ny,side*a.sin()).sub(k.point(0.0,0.0,0.0))
+            let _ = g.vertex(k.point(x,level,z),n,x+w*0.5,z+d*0.5,p)
+        }
+    }
+    for i in 0..16u32 {
+        let j = (i+1)%16
+        for row in 0..3u32 {
+            let a = start+row*16+i
+            let b = start+row*16+j
+            g.triangle(a,a+16,b+16)
+            g.triangle(a,b+16,b)
+        }
+        if i>0 && i<15 {
+            g.triangle(start,start+i,start+j)
+            g.triangle(start+48,start+48+j,start+48+i)
+        }
+    }
+}
+
+pub fn Interior.table(k: Interior, mut g: Geometry, width: f32, depth: f32) {
+    let wood = Paint { color:k.stain.scale(k.gain), layer:k.timber }
+    let shade = Paint { color:wood.color.scale(0.66), layer:k.timber }
+    let u = width*0.5-0.08
+    let v = depth*0.5-0.08
+    k.board(mut g,0.72,width,depth,0.065,0.042,wood)
+    for i in [-1.0f32,1.0] {
+        g.block(k.point(0.0,0.608,i*v),math.Vec3.new(2.0*u,0.112,0.036),k.yaw,shade)
+        g.block(k.point(i*u,0.608,0.0),math.Vec3.new(0.036,0.112,2.0*v),k.yaw,shade)
+        for j in [-1.0f32,1.0] {
+            let x = i*u
+            let z = j*v
+            k.rod(mut g,x,0.0,z,x,0.05,z,0.033,0.026,shade)
+            k.rod(mut g,x,0.05,z,x,0.45,z,0.026,0.041,wood)
+            k.rod(mut g,x,0.45,z,x,0.51,z,0.041,0.028,wood)
+            k.rod(mut g,x,0.51,z,x,0.566,z,0.028,0.048,shade)
+            g.block(k.point(x,0.565,z),math.Vec3.new(0.081,0.155,0.081),k.yaw,wood)
+        }
+    }
+}
+
+/// Bowed spindle chair. Back is on +Z. Set tipped to rest on its back.
+pub fn Interior.chair(k: Interior, mut g: Geometry) {
+    let p = Paint { color:k.stain.scale(k.gain), layer:k.timber }
+    k.board(mut g,0.43,0.46,0.46,0.055,0.058,p)
+    for i in [-1.0f32,1.0] {
+        for j in [-1.0f32,1.0] {
+            k.rod(mut g,i*0.202,0.003,j*0.211,i*0.172,0.37,j*0.17,0.017,0.028,p)
+            k.rod(mut g,i*0.172,0.37,j*0.17,i*0.17,0.433,j*0.168,0.028,0.022,p)
+        }
+        k.rod(mut g,i*0.189,0.16,-0.19,i*0.189,0.16,0.19,0.012,0.012,p)
+        k.rod(mut g,i*0.177,0.475,0.17,i*0.197,0.927,0.217,0.021,0.018,p)
+        k.rod(mut g,i*0.197,0.927,0.217,i*0.197,0.947,0.217,0.023,0.002,p)
+    }
+    k.rod(mut g,-0.189,0.16,0.0,0.189,0.16,0.0,0.013,0.013,p)
+    for i in 0..5u32 {
+        let x = (i.to_f32()-2.0)*0.059
+        k.rod(mut g,x,0.48,0.171,x,0.896-1.05*x*x,0.22,0.009,0.011,p)
+    }
+    for i in 0..8u32 {
+        let x = i.to_f32()*0.05-0.20
+        let u = x+0.05
+        k.rod(mut g,x,0.897-1.05*x*x,0.22,u,0.897-1.05*u*u,0.22,0.024,0.024,p)
+    }
+}

@@ -8,7 +8,7 @@ small `.exe`.
 That valley is [one file of about 240 lines](examples/valley/valley.blood). It has no art files: the
 ground, leaves, noise and wind are all made in code.
 
-Khaos is small on purpose. It is Blood, one C file and one shader file, short enough to read in an evening and
+Khaos is small on purpose. Its core is Blood, one C file and one shader file, short enough to read in an evening and
 change to suit your game. There is no editor and no scene format, and nothing runs that you didn't ask for.
 
 ## What you get
@@ -105,6 +105,9 @@ stage.finish()
 | [`khaos/pace.blood`](khaos/pace.blood) | Keeping the frame rate, and even steps |
 | [`khaos/stats.blood`](khaos/stats.blood) | Times on the screen |
 | [`khaos/geometry.blood`](khaos/geometry.blood) | Building meshes |
+| [`khaos/interior.blood`](khaos/interior.blood) | Furniture, [keepsakes](khaos/keepsakes.blood) and [draped cloth](khaos/drapery.blood) |
+| [`khaos/light_grid.blood`](khaos/light_grid.blood) | Baking daylight from openings and contact shade into meshes |
+| [`khaos/assets`](khaos/assets/README.md) | Optional scanned materials, shader helpers and setup |
 | [`khaos/canvas.blood`](khaos/canvas.blood) | Painting textures |
 | [`khaos/surface.blood`](khaos/surface.blood) | Scanned surfaces and reflections |
 | [`khaos/ink.blood`](khaos/ink.blood) | Text and shapes on the screen |
@@ -120,3 +123,4 @@ requests are welcome. Before sending a change, run `blood check`, `blood test`, 
 ## Licence
 
 [MIT](LICENSE). Use it for anything, including games you sell. Just keep the licence text with it.
+The optional [Poly Haven texture pack](khaos/assets/README.md) is CC0.

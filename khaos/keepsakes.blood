@@ -1,0 +1,220 @@
+/// Small still-life assets. Bands follow the profile from bottom to top;
+/// reversing the profile makes the inner surface of an open vessel.
+namespace khaos
+
+fn Interior.band(k: Interior, mut g: Geometry, y: f32, r: f32, h: f32, s: f32, p: Paint) {
+    let start = g.verts.len().to_u32()
+    for i in 0..=24u32 {
+        let a = i.to_f32()*std.f32.TAU/24.0
+        let x = a.cos()
+        let z = a.sin()
+        let n = k.point((h-y)*x,r-s,(h-y)*z).sub(k.base).normalize_or_zero()
+        let a0 = g.vertex(k.point(x*r,y,z*r),n,0.2+x*r,0.2+z*r,p)
+        let a1 = g.vertex(k.point(x*s,h,z*s),n,0.2+x*s,0.2+z*s,p)
+        if a0 > start {
+            if r > 0.0 { g.triangle(a0-2,a0-1,a0) }
+            if s > 0.0 { g.triangle(a0-1,a1,a0) }
+        }
+    }
+}
+
+// Sweep a round wire around half an ellipse. Reuse each ring across the
+// bend, including the closing edge; disconnected cylinders leave pinholes.
+fn Interior.arch(k: Interior, mut g: Geometry, cx: f32, cy: f32, w: f32, h: f32,
+    start: f32, radius: f32, grip: f32, metal: Paint, sleeve: Paint) {
+    let first = g.verts.len().to_u32()
+    for i in 0..=24u32 {
+        let a = start+i.to_f32()*std.f32.TAU/48.0
+        let x = a.cos()
+        let y = a.sin()
+        let axis = math.Vec3.new(h*x,w*y,0.0).normalize_or_zero()
+        let middle = i>=8 && i<=16
+        let r = if middle { grip } else { radius }
+        for j in 0..10u32 {
+            let b = j.to_f32()*std.f32.TAU/10.0
+            let nx = b.cos()*axis.x
+            let ny = b.cos()*axis.y
+            let nz = b.sin()
+            let n = math.Vec3.new(nx*k.yaw.cos()+nz*k.yaw.sin(),ny,nz*k.yaw.cos()-nx*k.yaw.sin())
+            let p = k.point(cx+w*x+r*nx,cy+h*y+r*ny,r*nz)
+            let _ = g.vertex(p,n,0.0,0.0,if middle { sleeve } else { metal })
+        }
+        if i > 0 {
+            let row = first+(i-1)*10
+            for j in 0..10u32 {
+                let u = row+j
+                let v = row+(j+1)%10
+                g.triangle(u,u+10,v)
+                g.triangle(v,u+10,v+10)
+            }
+        }
+    }
+}
+
+pub fn Interior.kettle(k: Interior, mut g: Geometry) {
+    let pot = k.pigment(0.077,0.26,0.238,k.glaze)
+    let trim = k.pigment(0.48,0.42,0.29,k.glaze)
+    let iron = k.pigment(0.039,0.031,0.024,k.glaze)
+    k.band(mut g,0.0,0.084,0.012,0.106,iron)
+    k.band(mut g,0.012,0.106,0.048,0.122,pot)
+    k.band(mut g,0.048,0.122,0.092,0.123,pot)
+    k.band(mut g,0.092,0.123,0.097,0.123,trim)
+    k.band(mut g,0.097,0.123,0.141,0.108,pot)
+    k.band(mut g,0.141,0.108,0.168,0.072,pot)
+    k.band(mut g,0.168,0.072,0.175,0.076,iron)
+    k.band(mut g,0.175,0.076,0.191,0.044,pot)
+    k.band(mut g,0.191,0.044,0.194,0.013,pot)
+    k.band(mut g,0.194,0.013,0.211,0.023,iron)
+    k.band(mut g,0.211,0.023,0.216,0.0,iron)
+    g.limb(k.point(-0.086,0.056,0.0),k.point(-0.154,0.103,0.0),0.049,0.024,16,pot)
+    g.limb(k.point(-0.153,0.102,0.0),k.point(-0.191,0.177,0.0),0.024,0.018,16,pot)
+    g.limb(k.point(-0.186,0.168,0.0),k.point(-0.191,0.178,0.0),0.019,0.021,16,trim)
+    g.limb(k.point(-0.191,0.178,0.0),k.point(-0.177,0.15,0.0),0.017,0.016,16,iron)
+    k.arch(mut g,0.0,0.135,0.106,0.183,0.0,0.006,0.014,trim,iron)
+}
+
+pub fn Interior.plate(k: Interior, mut g: Geometry) {
+    let ivory = k.pigment(0.59,0.54,0.40,k.glaze)
+    let line = k.pigment(0.053,0.107,0.14,k.glaze)
+    k.band(mut g,0.0,0.062,0.023,0.118,ivory)
+    k.band(mut g,0.023,0.118,0.028,0.118,line)
+    k.band(mut g,0.028,0.118,0.028,0.108,ivory)
+    k.band(mut g,0.028,0.108,0.027,0.105,line)
+    k.band(mut g,0.027,0.105,0.009,0.068,ivory)
+    k.band(mut g,0.009,0.068,0.009,0.0,ivory)
+}
+
+pub fn Interior.cup(k: Interior, mut g: Geometry) {
+    let cream = k.pigment(0.58,0.49,0.36,k.glaze)
+    let rim = k.pigment(0.035,0.063,0.103,k.glaze)
+    k.band(mut g,0.0,0.035,0.009,0.043,rim)
+    k.band(mut g,0.009,0.043,0.083,0.047,cream)
+    k.band(mut g,0.083,0.047,0.089,0.047,rim)
+    k.band(mut g,0.089,0.047,0.105,0.048,cream)
+    k.band(mut g,0.105,0.048,0.111,0.05,rim)
+    k.band(mut g,0.111,0.05,0.111,0.044,rim)
+    // Less sky reaches the inside of the cup, especially at its base.
+    let lining = k.pigment(0.29,0.235,0.167,k.glaze)
+    k.band(mut g,0.111,0.044,0.093,0.043,cream)
+    k.band(mut g,0.093,0.043,0.011,0.038,lining)
+    k.band(mut g,0.011,0.038,0.011,0.0,k.pigment(0.095,0.069,0.04,k.glaze))
+    k.arch(mut g,0.043,0.059,0.035,0.033,-1.5707963,0.006,0.006,cream,cream)
+}
+
+/// Twin bells, winding loop, dial, minute and hour hands. Dial faces +Z.
+pub fn Interior.clock(k: Interior, mut g: Geometry) {
+    let body = k.pigment(0.36,0.068,0.036,k.glaze)
+    let ink = k.pigment(0.024,0.022,0.021,k.glaze)
+    let brass = k.pigment(0.45,0.282,0.109,k.glaze)
+    let face = k.pigment(0.8,0.689,0.45,k.glaze)
+    let centre = k.point(0.0,0.091,0.0)
+    g.limb(k.point(0.0,0.091,-0.036),k.point(0.0,0.091,0.028),0.073,0.076,32,body)
+    g.limb(k.point(0.0,0.091,0.028),k.point(0.0,0.091,0.036),0.076,0.068,32,brass)
+    for i in 0..32u32 {
+        let a = i.to_f32()*0.19634954
+        let b = a+0.19634954
+        g.face(k.point(0.0,0.091,0.036),k.point(0.068*a.cos(),0.091+0.068*a.sin(),0.036),k.point(0.068*b.cos(),0.091+0.068*b.sin(),0.036),face)
+        g.face(k.point(0.0,0.091,-0.036),k.point(0.073*b.cos(),0.091+0.073*b.sin(),-0.036),k.point(0.073*a.cos(),0.091+0.073*a.sin(),-0.036),body)
+    }
+    for i in 0..12u32 {
+        let a = i.to_f32()*0.5235988
+        k.rod(mut g,0.051*a.cos(),0.091+0.051*a.sin(),0.037,0.061*a.cos(),0.091+0.061*a.sin(),0.037,0.002,0.002,ink)
+    }
+    k.rod(mut g,0.0,0.091,0.038,-0.029,0.11,0.038,0.004,0.002,ink)
+    k.rod(mut g,0.0,0.091,0.039,0.027,0.131,0.039,0.003,0.001,ink)
+    g.limb(centre,k.point(0.0,0.091,0.044),0.007,0.004,12,brass)
+    for sign in [-1.0f32,1.0] {
+        k.rod(mut g,sign*0.051,0.003,0.0,sign*0.032,0.04,0.0,0.006,0.005,brass)
+        let bell = k.offset(sign*0.049,0.164,0.0,0.0)
+        bell.band(mut g,-0.023,0.004,0.0,0.005,brass)
+        bell.band(mut g,0.0,0.033,0.006,0.032,brass)
+        bell.band(mut g,0.006,0.032,0.022,0.021,body)
+        bell.band(mut g,0.022,0.021,0.027,0.0,body)
+    }
+    k.arch(mut g,0.0,0.152,0.04,0.055,0.0,0.003,0.003,brass,brass)
+}
+
+/// An open, thread-bound notebook with arched leaves and a pencil in the gutter.
+pub fn Interior.journal(k: Interior, mut g: Geometry) {
+    let cover = k.pigment(0.208,0.061,0.031,k.cloth)
+    let edges = k.pigment(0.49,0.355,0.202,k.cloth)
+    let page = k.pigment(0.73,0.618,0.41,k.paper)
+    k.board(mut g,0.0,0.374,0.246,0.007,0.01,cover)
+    for i in 0..16u32 {
+        let x = (i.to_f32()-8.0)*0.022
+        let u = x+0.022
+        let y = 0.024+0.019*(x*17.85).sin().abs()
+        let v = 0.024+0.019*(u*17.85).sin().abs()
+        let a = k.point(x,y,0.116)
+        let b = k.point(u,v,0.116)
+        let c = k.point(u,v,-0.116)
+        let d = k.point(x,y,-0.116)
+        let n = b.sub(a).cross(d.sub(a)).normalize_or_zero()
+        let index = g.vertex(a,n,x+0.176,0.232,page)
+        let _ = g.vertex(b,n,u+0.176,0.232,page)
+        let _ = g.vertex(c,n,u+0.176,0.0,page)
+        let _ = g.vertex(d,n,x+0.176,0.0,page)
+        g.triangle(index,index+1,index+2)
+        g.triangle(index,index+2,index+3)
+        g.quad(k.point(x,0.007,0.116),k.point(u,0.007,0.116),b,a,edges)
+        g.quad(k.point(u,0.007,-0.116),k.point(x,0.007,-0.116),d,c,edges)
+    }
+    for s in [-1.0f32,1.0] {
+        g.quad(k.point(s*0.176,0.007,s*0.116),k.point(s*0.176,0.007,-s*0.116),k.point(s*0.176,0.024,-s*0.116),k.point(s*0.176,0.024,s*0.116),edges)
+    }
+    k.rod(mut g,0.0,0.029,-0.071,0.0,0.029,0.075,0.004,0.004,k.pigment(0.61,0.276,0.031,k.glaze))
+    k.rod(mut g,0.0,0.029,0.075,0.0,0.029,0.088,0.004,0.0006,cover)
+}
+
+/// Cloth-covered hardback, pages and a gilded spine facing the reader.
+pub fn Interior.volume(k: Interior, mut g: Geometry) {
+    let cover = Paint {color:k.stain.scale(k.gain),layer:k.cloth}
+    let page = k.pigment(0.52,0.425,0.271,k.cloth)
+    let foil = k.pigment(0.57,0.367,0.127,k.glaze)
+    k.board(mut g,0.0,0.17,0.222,0.005,0.01,cover)
+    k.board(mut g,0.005,0.16,0.213,0.027,0.003,page)
+    k.board(mut g,0.032,0.17,0.222,0.005,0.01,cover)
+    k.rod(mut g,-0.084,0.0195,0.104,0.084,0.0195,0.104,0.018,0.018,cover)
+    for s in [-1.0f32,1.0] {
+        k.rod(mut g,s*0.057,0.0195,0.104,s*0.061,0.0195,0.104,0.019,0.019,foil)
+    }
+}
+
+/// Small standing frame with a separate layer for a caller-supplied print.
+pub fn Interior.portrait(k: Interior, mut g: Geometry) {
+    let frame = k.pigment(0.163,0.065,0.023,k.timber)
+    let mat = k.pigment(0.67,0.52,0.34,k.cloth)
+    g.block(k.base,math.Vec3.new(0.168,0.206,0.016),k.yaw,frame)
+    g.block(k.point(0.0,0.012,0.01),math.Vec3.new(0.146,0.182,0.006),k.yaw,mat)
+    k.rod(mut g,0.0,0.006,-0.073,0.0,0.142,0.0,0.01,0.012,frame)
+    let p = k.pigment(0.78,0.63,0.43,k.photo)
+    let a = k.point(-0.062,0.029,0.014)
+    let b = k.point(0.062,0.029,0.014)
+    let c = k.point(0.062,0.181,0.014)
+    let d = k.point(-0.062,0.181,0.014)
+    let n = b.sub(a).cross(d.sub(a)).normalize_or_zero()
+    let index = g.vertex(a,n,0.0,1.0,p)
+    let _ = g.vertex(b,n,1.0,1.0,p)
+    let _ = g.vertex(c,n,1.0,0.0,p)
+    let _ = g.vertex(d,n,0.0,0.0,p)
+    g.triangle(index,index+1,index+2)
+    g.triangle(index,index+2,index+3)
+}
+
+/// Rounded travel trunk with two leather straps, brass fittings and a loop handle.
+pub fn Interior.case_mesh(k: Interior, mut g: Geometry) {
+    let shell = Paint {color:k.stain.scale(k.gain),layer:k.cloth}
+    let leather = k.pigment(0.078,0.036,0.018,k.glaze)
+    let latch = k.pigment(0.447,0.266,0.078,k.glaze)
+    k.board(mut g,0.0,0.675,0.41,0.151,0.046,shell)
+    k.board(mut g,0.15,0.68,0.416,0.015,0.045,leather)
+    k.board(mut g,0.165,0.675,0.41,0.073,0.048,shell)
+    for s in [-1.0f32,1.0] {
+        let x = 0.214*s
+        g.block(k.point(x,0.004,0.0),math.Vec3.new(0.051,0.237,0.419),k.yaw,leather)
+        g.block(k.point(x,0.122,0.213),math.Vec3.new(0.043,0.065,0.012),k.yaw,latch)
+        g.block(k.point(x,0.144,0.221),math.Vec3.new(0.026,0.039,0.008),k.yaw,leather)
+        k.rod(mut g,0.076*s,0.139,0.201,0.069*s,0.117,0.26,0.014,0.01,latch)
+    }
+    k.rod(mut g,-0.074,0.117,0.26,0.074,0.117,0.26,0.016,0.016,leather)
+}
