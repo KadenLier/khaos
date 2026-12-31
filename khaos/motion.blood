@@ -1,0 +1,137 @@
+/// Recorded movement: playing it, mixing it, and turning it into the bones a `.Body` follows.
+/// `assets/motion.py` saves the actions of a Blender file as clips.
+namespace khaos
+
+/// How a body stands at one moment: how far its first bone has moved from the rest pose, and how each bone is turned
+/// compared to the one it hangs from.
+pub struct Stance { pub shift: math.Vec3, pub turns: Vec<math.Quat> }
+
+/// One recorded movement.
+pub struct Clip {
+    pub bones: u32
+    pub frames: u32
+    pub seconds: f32
+    /// Metres that one round of it covers, or 0 when it stays in place.
+    pub travel: f32
+    /// Whether the end runs on into the start.
+    pub loops: bool
+    shifts: Vec<math.Vec3>
+    turns: Vec<math.Quat>
+}
+
+fn load_f32(b: Vec<u8>, at: u64) -> f32 { std.f32.from_bits(std.bytes.load_u32_le(b, at)) }
+
+/// A number from -1 to 1, kept in two bytes.
+fn load_part(b: Vec<u8>, at: u64) -> f32 { std.bytes.load_i16_le(b, at).to_f32() / 32767.0 }
+
+/// Reads a `.motion` file. There is none when the file is cut short, damaged or something else.
+pub fn Clip.read(b: Vec<u8>) -> Option<Clip> {
+    if b.len() < 24 || std.bytes.load_u32_le(b, 0) != 0x314F4D4B { return .None }
+    let (bones, frames) = (std.bytes.load_u32_le(b, 4), std.bytes.load_u32_le(b, 8))
+    if bones == 0 || bones > 256 || frames == 0 || frames > 100000 { return .None }
+    let size = 12 + bones.to_u64() * 8
+    if b.len() != 24 + frames.to_u64() * size { return .None }
+    let out = Clip { bones, frames, seconds: load_f32(b, 12), travel: load_f32(b, 16), loops: std.bytes.load_u32_le(b, 20) != 0, shifts: [], turns: [] }
+    if !(out.seconds > 0.0 && out.seconds < 100000.0 && out.travel.abs() < 100000.0) { return .None }
+    for f in 0..frames.to_u64() {
+        let at = 24 + f * size
+        let shift = math.Vec3.new(load_f32(b, at), load_f32(b, at + 4), load_f32(b, at + 8))
+        if !(shift.length() < 100000.0) { return .None }
+        out.shifts.push(shift)
+        for k in 0..bones.to_u64() {
+            let q = at + 12 + k * 8
+            out.turns.push(math.Quat.from_xyzw(load_part(b, q), load_part(b, q + 2), load_part(b, q + 4), load_part(b, q + 6)).normalize_or_identity())
+        }
+    }
+    .Some(out)
+}
+
+/// The stance some way through, from 0 for the start to 1 for the end. A clip that loops takes any number, and one
+/// that doesn't stays at its first or last frame.
+pub fn Clip.at(c: Clip, part: f32) -> Stance {
+    let last = if c.loops { c.frames } else { c.frames - 1 }
+    let k = if c.loops { part - part.floor() } else { std.num.clamp(part, 0.0, 1.0) }
+    let f = k * last.to_f32()
+    let i = std.num.min(f.to_u32(), c.frames - 1)
+    let j = if i + 1 < c.frames { i + 1 } else if c.loops { 0 } else { i }
+    let t = std.num.clamp(f - i.to_f32(), 0.0, 1.0)
+    let n = c.bones.to_u64()
+    let (a, b) = (i.to_u64(), j.to_u64())
+    Stance { shift: c.shifts[a].lerp(c.shifts[b], t), turns: [between(c.turns[a * n + q], c.turns[b * n + q], t) for q in 0..n] }
+}
+
+/// The stance this many seconds after the start, at the speed it was recorded.
+pub fn Clip.after(c: Clip, seconds: f32) -> Stance { c.at(seconds / c.seconds) }
+
+/// From one turn to another by the short way round.
+fn between(a: math.Quat, b: math.Quat, t: f32) -> math.Quat { a.nlerp(if a.dot(b) < 0.0 { b.neg() } else { b }, t).normalize_or_identity() }
+
+/// Part of the way from this stance to another of the same skeleton: 0 is this one, 1 the other.
+pub fn Stance.mix(s: Stance, other: Stance, k: f32) -> Stance {
+    Stance { shift: s.shift.lerp(other.shift, k), turns: [between(s.turns[i], other.turns[i], k) for i in 0..s.turns.len()] }
+}
+
+/// Where a bone takes the points that follow it: turned, then shifted.
+@derive(Copy)
+pub struct Placed { pub turn: math.Quat = math.Quat.IDENTITY, pub shift: math.Vec3 = math.Vec3.ZERO }
+
+pub fn Placed.point(p: Placed, at: math.Vec3) -> math.Vec3 { p.turn.mul_vec3(at).add(p.shift) }
+
+/// What the bones hang from. `joints` are the points they turn about in the rest pose. `parents` has a number for each
+/// bone, always lower than its own; the first bone has none, and its number is not used.
+pub struct Skeleton { pub joints: Vec<math.Vec3>, pub parents: Vec<u32> }
+
+/// Every bone of a body whose feet are at `body.shift` and that is turned by `body.turn`.
+pub fn Skeleton.place(s: Skeleton, stance: Stance, body: Placed) -> Vec<Placed> {
+    let out: Vec<Placed> = []
+    for i in 0..s.joints.len() {
+        let (over, joint) = if i == 0 { (body, s.joints[0].add(stance.shift)) } else { (out[s.parents[i].to_u64()], s.joints[i]) }
+        let turn = over.turn.mul(stance.turns[i])
+        out.push(Placed { turn, shift: over.point(joint).sub(turn.mul_vec3(s.joints[i])) })
+    }
+    out
+}
+
+/// Bones as the shader wants them, for `Stage.bones`.
+pub fn bone_rows(bones: Vec<Placed>) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for b in bones {
+        let (x, y, z) = (b.turn.mul_vec3(math.Vec3.X), b.turn.mul_vec3(math.Vec3.Y), b.turn.mul_vec3(math.Vec3.Z))
+        for v in [x.x, y.x, z.x, b.shift.x, x.y, y.y, z.y, b.shift.y, x.z, y.z, z.z, b.shift.z] { out.push(v) }
+    }
+    out
+}
+
+/// Plays one clip of a list after another, each flowing into the next.
+@derive(Copy)
+pub struct Playback {
+    clip: u64 = 0
+    time: f32 = 0.0
+    old: u64 = 0
+    old_time: f32 = 0.0
+    fade: f32 = 0.0
+    left: f32 = 0.0
+}
+
+/// Goes over to a clip in `fade` seconds. Does nothing when it is playing already.
+pub fn Playback.play(mut p: Playback, clip: u64, fade: f32) {
+    if clip == p.clip { return }
+    p = Playback { clip, time: 0.0, old: p.clip, old_time: p.time, fade, left: fade }
+}
+
+/// Moves on by `dt` seconds. `speed` is 1 for as recorded.
+pub fn Playback.step(mut p: Playback, dt: f32, speed: f32) {
+    p.time += dt * speed
+    p.old_time += dt * speed
+    p.left = std.num.max(p.left - dt, 0.0)
+}
+
+/// Whether a clip that doesn't loop has come to its end.
+pub fn Playback.done(p: Playback, clips: Vec<Clip>) -> bool { !clips[p.clip].loops && p.time >= clips[p.clip].seconds }
+
+pub fn Playback.stance(p: Playback, clips: Vec<Clip>) -> Stance {
+    let now = clips[p.clip].after(p.time)
+    if p.left <= 0.0 { return now }
+    let k = 1.0 - p.left / p.fade
+    clips[p.old].after(p.old_time).mix(now, k * k * (3.0 - 2.0 * k))
+}
