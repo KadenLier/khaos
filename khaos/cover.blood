@@ -94,3 +94,18 @@ pub fn Cover.hides(c: Cover, p: math.Vec3, radius: f32) -> bool {
     }
     false
 }
+
+/// Everything in it as plain numbers, for `Native.hide`: how many planes each box has, and then the planes.
+pub fn Cover.planes(c: Cover) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for b in c.behind {
+        out.push(b.planes.len().to_f32())
+        for q in b.planes {
+            out.push(q.x)
+            out.push(q.y)
+            out.push(q.z)
+            out.push(q.w)
+        }
+    }
+    out
+}

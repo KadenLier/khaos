@@ -58,6 +58,7 @@ Colours are linear light. `i.rel` is the point's place relative to the camera; a
 | Name | What it gives |
 |---|---|
 | `tex(layer, uv)` | A texture's colour |
+| `s_wrap`, `s_soft` | Samplers for `t_tex`. `s_soft` is cheaper and a little softer at flat angles: use it for noise |
 | `light(colour, normal, rel, sun, leaf)` | The colour lit by sun and sky, with haze |
 | `sunlight(rel, normal, far)` | 1 in the sun, 0 in shadow, and `far` beyond the shadow maps |
 | `ambient(normal)` | Light from the sky and ground |

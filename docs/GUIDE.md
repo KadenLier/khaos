@@ -225,11 +225,19 @@ The [`hunt`](../examples/hunt/hunt.blood) example has all of this in one file.
   helps depends on the scene: it does nothing for shadows or for what the processor does.
 - **Leave out what walls hide.** `stage.cover = khaos.Cover.new(space, cam.pos)` after `stage.begin`. It helps in towns and
   indoors and costs a little in the open, so measure. Only use blocks that are drawn solid.
+- **Put what never moves into one big mesh.** From 8192 triangles on, the engine cuts a mesh into small runs and only draws
+  those in sight, with less detail where that is smaller than about half a pixel. It works for a mesh drawn once with a
+  pipe whose vertex shader is `model_vs`, such as `.Solid`. Add things that stand together one after the other, so that
+  each run stays small.
+- **Far shadows wait.** A `Stage` draws the near shadow map every frame and the two far ones only when they are due. In the
+  far ones, moving things take up to 0.04 and 0.3 seconds to show.
 
 ## 13. Going further
 
 - **Skip `Stage`** when you want full control. Fill a list of `khaos.Draw`, sorted by view, and call `Native.render`.
-  `Camera.eye` and `Camera.shadow_eye` tell you what each view can see.
+  `Camera.eye` and `Camera.shadow_eye` tell you what each view can see. For far shadows that wait, keep a `khaos.Shades`:
+  call `follow` each frame, give its `eyes` to `Camera.constants` and its `kept()` to `Native.keep`, and only draw into
+  the maps that `draws` says. `Native.hide(cover.planes())` leaves out the parts of big meshes behind walls.
 - **Call `Native.warm()`** after loading, so nothing is prepared in the middle of play.
 - **Test with pictures.** `stage.finish([], "frame.bmp")` saves the frame. With `khaos.open(title, width, height, true)` no window
   shows. The same input gives the same picture on the same PC.

@@ -182,6 +182,9 @@ pub fn Instance.new(p: math.Vec3, yaw: f32, scale: f32, tint: f32) -> Instance {
     Instance { x: p.x, y: p.y, z: p.z, key: y | (s << 10) | (t << 22) }
 }
 
+/// The `scale` this was made with.
+pub fn Instance.size(i: Instance) -> f32 { ((i.key >> 10) & 4095).to_f32() / 1024.0 }
+
 /// One draw call. `view` is 0 to 2 for the shadow maps and 3 for the camera. What `x y z w grid`
 /// mean depends on the pipe; see `khaos.hlsl`.
 @repr(C) @derive(Copy)
@@ -219,6 +222,10 @@ pub extern service Native {
     /// Draws one frame. `frame` comes from `Camera.constants`, then three rows of four numbers for each bone.
     /// `draws` go by view: the shadow maps first. A `shot` path also saves the frame as a BMP.
     fn render(frame: [f32], draws: [Draw], instances: [Instance], vsync: bool, shot: [u8]) -> i32 = "eng_render"
+    /// Leaves shadow maps as they are in the next frame, one bit for each. See `Shades`.
+    fn keep(maps: u32) = "eng_keep"
+    /// Leaves out the parts of big meshes that are behind walls in the next frame. Takes `Cover.planes`.
+    fn hide(planes: [f32]) = "eng_hide"
     /// Keeps a sound at 48000 samples a second and returns its number, or -1. `play` starts it.
     fn sound(samples: [f32]) -> i32 = "eng_sound"
     fn play(sound: u32, volume: f32, pitch: f32) = "eng_play"
