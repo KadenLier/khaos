@@ -84,6 +84,62 @@ pub fn Camera.shadow_eye(c: Camera, sun: math.Vec3, view: u32) -> Eye {
     Eye { pos, right: r, up: u, fwd: sun, side: (0.0, 0.0), top: (0.0, 0.0), reach, camera: false }
 }
 
+/// Which shadow maps to draw again. The nearest is drawn every frame. The far ones only move a little from frame to
+/// frame, so they are kept until the camera has gone some way or the wind has moved the leaves. Keep one of these
+/// for as long as the game runs, call `follow` once a frame, and tell `Native.keep` what it says.
+pub struct Shades {
+    /// What each shadow map covers now.
+    pub eyes: Vec<Eye> = []
+    fresh: Vec<bool> = []
+    drawn: Vec<f32> = []
+}
+
+/// How long a far shadow map may be kept, in seconds.
+const SHADE_AGE: [f32; 3] = [0.0, 0.04, 0.30]
+
+/// `time` is in seconds. At most one far map is drawn in a frame, unless the camera has jumped.
+pub fn Shades.follow(mut s: Shades, cam: Camera, sun: math.Vec3, time: f32) {
+    if s.eyes.len() == 0 {
+        s.eyes = [cam.shadow_eye(sun, v) for v in 0..SHADOW_VIEWS]
+        s.fresh = Vec.filled(s.eyes.len(), true)
+        s.drawn = Vec.filled(s.eyes.len(), time)
+        return
+    }
+    let due = s.eyes.len()
+    let most: f32 = 1.0
+    for v in 0..s.eyes.len() {
+        let now = cam.shadow_eye(sun, v.to_u32())
+        let old = s.eyes[v]
+        let gone = now.pos.sub(old.pos)
+        // Shares of what the map covers. The shadows shown are at most this far from ending too early.
+        let drift = std.num.max(gone.dot(now.right).abs(), gone.dot(now.up).abs()) / now.reach
+        let jump = drift > 0.40 || old.fwd.distance(sun) > 0.0001
+        s.fresh[v] = v == 0 || jump
+        if s.fresh[v] { continue }
+        let late = std.num.max(drift / 0.06, (time - s.drawn[v]).abs() / SHADE_AGE[v])
+        if late >= most {
+            most = late
+            due = v
+        }
+    }
+    if due < s.eyes.len() { s.fresh[due] = true }
+    for v in 0..s.eyes.len() {
+        if !s.fresh[v] { continue }
+        s.eyes[v] = cam.shadow_eye(sun, v.to_u32())
+        s.drawn[v] = time
+    }
+}
+
+/// Whether to draw shadow map `view` in this frame.
+pub fn Shades.draws(s: Shades, view: u32) -> bool { s.fresh[view.to_u64()] }
+
+/// The maps to leave as they are, one bit each, for `Native.keep`.
+pub fn Shades.kept(s: Shades) -> u32 {
+    let out: u32 = 0
+    for v in 0..s.fresh.len() { if !s.fresh[v] { out |= 1u32 << v.to_u32() } }
+    out
+}
+
 fn put(mut out: Vec<f32>, x: f32, y: f32, z: f32, w: f32) {
     out.push(x)
     out.push(y)
@@ -97,8 +153,9 @@ fn put(mut out: Vec<f32>, x: f32, y: f32, z: f32, w: f32) {
 pub struct Weather { pub sun: math.Vec3, pub fog: f32, pub time: f32, pub exposure: f32 = 1.0, pub colour: f32 = 1.0 }
 
 /// The per-frame shader constants, in the order `khaos.hlsl` declares them. The map's size
-/// and samples only matter with a terrain; give the numbers that `Native.map` got.
-pub fn Camera.constants(c: Camera, aspect: f32, sky: Weather, map_size: f32 = 1.0, map_samples: u32 = 1) -> Vec<f32> {
+/// and samples only matter with a terrain; give the numbers that `Native.map` got. `shades` is what the shadow maps
+/// cover, from `Shades`; without it they follow the camera, and all of them have to be drawn.
+pub fn Camera.constants(c: Camera, aspect: f32, sky: Weather, map_size: f32 = 1.0, map_samples: u32 = 1, shades: [Eye] = []) -> Vec<f32> {
     let f = c.forward()
     let r = c.right()
     let u = r.cross(f)
@@ -110,7 +167,7 @@ pub fn Camera.constants(c: Camera, aspect: f32, sky: Weather, map_size: f32 = 1.
         put(mut out, v.x, v.y, v.z, v.w)
     }
     for i in 0..SHADOW_VIEWS {
-        let e = c.shadow_eye(sky.sun, i)
+        let e = if shades.len() > 0 { shades[i.to_u64()] } else { c.shadow_eye(sky.sun, i) }
         let k = 1.0 / e.reach
         let d = 1.0 / SHADOW_DEPTH
         let mid = e.pos.sub(c.pos)

@@ -30,7 +30,14 @@ typedef struct { uint32_t keys[8]; float mouse_dx, mouse_dy; uint32_t width, hei
 typedef struct { float px, py, pz; uint32_t normal, color, uv; } EngVertex;
 typedef struct { float x, y, z; uint32_t key; } EngInstance;
 typedef struct { uint32_t view, pipe, mesh, first, count; float x, y, z, w, grid; } EngDraw;
-typedef struct { ID3D12Resource *buf; D3D12_VERTEX_BUFFER_VIEW vbv; D3D12_INDEX_BUFFER_VIEW ibv; UINT count; } Mesh;
+typedef struct { float x, y, z, r; } Ball;
+// A big mesh is cut into runs of CHUNK indices, in the order they came, and only the runs in sight are drawn.
+// Each run also has simpler versions, for when what they leave out is too small to see.
+enum { CHUNK = 128 * 3, GROUP = 16, CHUNKED_FROM = 64 * CHUNK, LEVELS = 5 };
+typedef struct { Ball ball; UINT first[LEVELS], count[LEVELS]; } Chunk;
+typedef struct { ID3D12Resource *buf; D3D12_VERTEX_BUFFER_VIEW vbv; D3D12_INDEX_BUFFER_VIEW ibv; UINT count, chunks; Chunk *chunk; Ball *group; } Mesh;
+// Points this close together become one, in metres.
+static const float MERGE[LEVELS] = { 0, 0.01f, 0.025f, 0.06f, 0.16f };
 
 enum { SRV_COUNT = 10, FLAT = 9, MAX_PIPES = 64 };
 typedef struct { char vs[48], ps[48]; int flags; ID3D12PipelineState *pso; } Pipe;
@@ -261,15 +268,16 @@ static int make_root(void) {
         { .ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV, .Descriptor = { 0, 0 } },
         { .ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = { 1, 0, 6 } },
         { .ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = { 1, &range } } };
-    D3D12_STATIC_SAMPLER_DESC ss[3] = {
+    D3D12_STATIC_SAMPLER_DESC ss[4] = {
         { .Filter = D3D12_FILTER_ANISOTROPIC, .MaxAnisotropy = 8, .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP, .AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP },
         { .Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D12_TEXTURE_ADDRESS_MODE_MIRROR, .AddressV = D3D12_TEXTURE_ADDRESS_MODE_MIRROR },
-        { .Filter = D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT, .AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP, .AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP } };
-    for (UINT i = 0; i < 3; i++) {
+        { .Filter = D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT, .AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP, .AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP },
+        { .Filter = D3D12_FILTER_ANISOTROPIC, .MaxAnisotropy = 2, .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP, .AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP } };
+    for (UINT i = 0; i < 4; i++) {
         ss[i].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP; ss[i].MaxLOD = D3D12_FLOAT32_MAX; ss[i].ShaderRegister = i;
         ss[i].ComparisonFunc = i == 2 ? D3D12_COMPARISON_FUNC_LESS_EQUAL : D3D12_COMPARISON_FUNC_NEVER;
     }
-    D3D12_ROOT_SIGNATURE_DESC rs = { 3, rp, 3, ss, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT };
+    D3D12_ROOT_SIGNATURE_DESC rs = { 3, rp, 4, ss, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT };
     ID3DBlob *blob = NULL;
     TRY(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, NULL));
     HRESULT hr = ID3D12Device_CreateRootSignature(g.dev, 0, ID3D10Blob_GetBufferPointer(blob), ID3D10Blob_GetBufferSize(blob), &IID_ID3D12RootSignature, (void **)&g.root);
@@ -431,17 +439,78 @@ int32_t eng_pump(EngInput *in) {
 }
 
 // Uploads a mesh to video memory. Returns its id, or -1.
+static Ball ball_of(const float lo[3], const float hi[3]) {
+    float x = hi[0] - lo[0], y = hi[1] - lo[1], z = hi[2] - lo[2];
+    return (Ball){ (lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2, sqrtf(x * x + y * y + z * z) / 2 };
+}
+// Points in one square of a grid that face the same way and look the same become the first of them. Triangles that
+// have shrunk to nothing are left out.
+static UINT simplify(const EngVertex *v, const uint32_t *ix, UINT n, float cell, uint32_t *out) {
+    static struct { int32_t x, y, z; uint32_t look, point, stamp; } seen[1024];
+    static uint32_t stamp;
+    stamp++;
+    uint32_t to[CHUNK]; UINT kept = 0;
+    for (UINT i = 0; i < n; i++) {
+        const EngVertex *p = &v[ix[i]];
+        uint32_t look = p->color >> 24;
+        for (int k = 0; k < 3; k++) { int8_t c = (int8_t)(p->normal >> (8 * k)); look = look * 3 + (c > 48 ? 2u : c < -48 ? 1u : 0u); }
+        int32_t x = (int32_t)floorf(p->px / cell), y = (int32_t)floorf(p->py / cell), z = (int32_t)floorf(p->pz / cell);
+        uint32_t h = ((uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ (uint32_t)z * 83492791u ^ look * 2654435761u); h ^= h >> 15;
+        for (;; h++) {
+            h &= 1023;
+            if (seen[h].stamp != stamp) { seen[h].x = x; seen[h].y = y; seen[h].z = z; seen[h].look = look; seen[h].point = ix[i]; seen[h].stamp = stamp; break; }
+            if (seen[h].x == x && seen[h].y == y && seen[h].z == z && seen[h].look == look) break;
+        }
+        to[i] = seen[h].point;
+    }
+    for (UINT i = 0; i + 2 < n; i += 3) {
+        if (to[i] == to[i + 1] || to[i] == to[i + 2] || to[i + 1] == to[i + 2]) continue;
+        for (int k = 0; k < 3; k++) out[kept++] = to[i + (UINT)k];
+    }
+    return kept;
+}
+// Fills in the runs, and `all` with the indices of every level.
+static bool cut_up(Mesh *m, const EngVertex *v, size_t nv, const uint32_t *ix, uint32_t **all, UINT *total) {
+    UINT n = (m->count + CHUNK - 1) / CHUNK, at = m->count;
+    for (UINT i = 0; i < m->count; i++) if (ix[i] >= nv) return false;
+    m->chunk = calloc(n, sizeof *m->chunk); m->group = calloc((n + GROUP - 1) / GROUP, sizeof *m->group);
+    uint32_t *out = malloc((size_t)m->count * LEVELS * sizeof *out);
+    if (!m->chunk || !m->group || !out) { free(m->chunk); free(m->group); free(out); m->chunk = NULL; m->group = NULL; return false; }
+    memcpy(out, ix, m->count * sizeof *ix);
+    float glo[3] = { 0 }, ghi[3] = { 0 };
+    for (UINT c = 0; c < n; c++) {
+        UINT first = c * CHUNK, count = m->count - first < CHUNK ? m->count - first : CHUNK;
+        float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+        for (UINT i = first; i < first + count; i++) {
+            const float *p = &v[ix[i]].px;
+            for (int k = 0; k < 3; k++) { if (p[k] < lo[k]) lo[k] = p[k]; if (p[k] > hi[k]) hi[k] = p[k]; }
+        }
+        for (int k = 0; k < 3; k++) { if (c % GROUP == 0 || lo[k] < glo[k]) glo[k] = lo[k]; if (c % GROUP == 0 || hi[k] > ghi[k]) ghi[k] = hi[k]; }
+        m->chunk[c].ball = ball_of(lo, hi); m->group[c / GROUP] = ball_of(glo, ghi);
+        m->chunk[c].first[0] = first; m->chunk[c].count[0] = count;
+    }
+    for (int l = 1; l < LEVELS; l++) for (UINT c = 0; c < n; c++) {
+        Chunk *k = &m->chunk[c];
+        k->first[l] = at; k->count[l] = simplify(v, ix + k->first[0], k->count[0], MERGE[l], out + at);
+        at += k->count[l];
+    }
+    m->chunks = n; *all = out; *total = at;
+    return true;
+}
+
 int32_t eng_mesh(const EngVertex *v, size_t nv, const uint32_t *ix, size_t ni) {
     if (g.mesh_count == MAX_MESHES || nv == 0 || ni == 0) return -1;
+    Mesh m = { .count = (UINT)ni }; uint32_t *all = NULL; UINT total = 0;
+    if (ni >= CHUNKED_FROM && ni < UINT32_MAX / LEVELS / 4 && cut_up(&m, v, nv, ix, &all, &total)) { ix = all; ni = total; }
     UINT64 vs = nv * sizeof *v, is = ni * sizeof *ix;
-    if (vs + is > UINT32_MAX) return -1;
-    ID3D12Resource *up = NULL; Mesh m = { .count = (UINT)ni };
+    if (vs + is > UINT32_MAX) { free(all); return -1; }
+    ID3D12Resource *up = NULL;
     if (make_buffer(vs + is, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, &up)) return -1;
     if (make_buffer(vs + is, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, &m.buf)) { SAFE_RELEASE(up); return -1; }
     uint8_t *p = NULL;
     D3D12_RANGE no_read = { 0, 0 };
     TRY(ID3D12Resource_Map(up, 0, &no_read, (void **)&p));
-    memcpy(p, v, vs); memcpy(p + vs, ix, is);
+    memcpy(p, v, vs); memcpy(p + vs, ix, is); free(all);
     ID3D12Resource_Unmap(up, 0, NULL);
     if (begin()) return -1;
     ID3D12GraphicsCommandList_CopyBufferRegion(g.list, m.buf, 0, up, 0, vs + is);
@@ -605,6 +674,9 @@ void eng_fullscreen(bool on) {
     capture(held);
 }
 
+// The shadow maps to leave as they are in the next frame, one bit each. One that was never drawn is drawn anyway.
+static uint32_t kept, drawn_once;
+void eng_keep(uint32_t maps) { kept = maps & drawn_once; }
 float eng_gpu_ms(void) { return g.gpu_ms; }
 
 // How sharply the world is drawn from the next frame on, from 0.25 to 1 each way. Ink is always drawn at full size.
@@ -661,6 +733,70 @@ static int save_bmp(ID3D12Resource *rb, UINT pitch, const char *path) {
     return ok ? 0 : -1;
 }
 
+// The sides of what a view can see, for things placed relative to the camera.
+static void sides_of(const float *m, bool main, float side[5][4], int *n) {
+    *n = main ? 5 : 4; // shadow maps keep what is in front of them and behind
+    for (int k = 0; k < *n; k++) {
+        int axis = k / 2; float sign = k % 2 ? 1.0f : -1.0f, len = 0;
+        for (int c = 0; c < 4; c++) side[k][c] = m[c * 4 + 3] + sign * m[c * 4 + axis];
+        if (k == 4) for (int c = 0; c < 4; c++) side[k][c] = m[c * 4 + 3];
+        for (int c = 0; c < 3; c++) len += side[k][c] * side[k][c];
+        len = 1 / sqrtf(len);
+        for (int c = 0; c < 4; c++) side[k][c] *= len;
+    }
+}
+static bool in_sight(float side[5][4], int n, float x, float y, float z, float r) {
+    for (int k = 0; k < n; k++) if (side[k][0] * x + side[k][1] * y + side[k][2] * z + side[k][3] < -r) return false;
+    return true;
+}
+// What is hidden behind walls: for each wall the number of its planes, and then the planes, which all face into
+// what it hides. Runs of big meshes in there aren't drawn in the next frame.
+enum { MAX_HIDE = 2048 };
+static float hide[MAX_HIDE]; static size_t hides;
+void eng_hide(const float *planes, size_t n) { hides = n <= MAX_HIDE ? n : 0; memcpy(hide, planes, hides * sizeof *hide); }
+static bool hidden(float x, float y, float z, float r) {
+    for (size_t i = 0; i < hides;) {
+        size_t n = (size_t)hide[i++], k = 0;
+        if (i + n * 4 > hides) return false;
+        while (k < n && hide[i + k * 4] * x + hide[i + k * 4 + 1] * y + hide[i + k * 4 + 2] * z + hide[i + k * 4 + 3] >= r) k++;
+        if (k == n) return true;
+        i += n * 4;
+    }
+    return false;
+}
+// Draws the runs of a big mesh that are in sight, each as simple as can be without showing. `at` is its one copy and
+// `tall` how many pixels the view has from top to bottom.
+static UINT draw_chunks(const Mesh *m, const EngInstance *at, const float *frame, uint32_t view, UINT first, UINT tall) {
+    const float *to = view == SHADOWS ? frame : frame + 36 + 16 * view;
+    float side[5][4]; int n; bool main = view == SHADOWS;
+    sides_of(to, main, side, &n);
+    float yaw = (float)(at->key & 1023) * (6.2831853f / 1024), scale = (float)((at->key >> 10) & 4095) / 1024, s = sinf(yaw) * scale, c = cosf(yaw) * scale;
+    float x = at->x - frame[16], y = at->y - frame[17], z = at->z - frame[18];
+    // The size in pixels of a metre, one metre away or anywhere in a shadow map.
+    float metre = sqrtf(to[1] * to[1] + to[5] * to[5] + to[9] * to[9]) * (float)tall / 2 * scale;
+    UINT from = 0, count = 0, drawn = 0; // indices waiting to be drawn
+    for (UINT k = 0; k < m->chunks; k++) {
+        // Wind moves things by up to 0.16.
+        if (k % GROUP == 0) {
+            const Ball *b = &m->group[k / GROUP];
+            if (!in_sight(side, n, b->x * c + b->z * s + x, b->y * scale + y, b->z * c - b->x * s + z, b->r * scale + 0.2f)
+                || (main && hidden(b->x * c + b->z * s + at->x, b->y * scale + at->y, b->z * c - b->x * s + at->z, b->r * scale + 0.2f))) { k += GROUP - 1; continue; }
+        }
+        const Ball *b = &m->chunk[k].ball; float px = b->x * c + b->z * s + x, py = b->y * scale + y, pz = b->z * c - b->x * s + z;
+        if (!in_sight(side, n, px, py, pz, b->r * scale + 0.2f) || (main && hidden(px + frame[16], py + frame[17], pz + frame[18], b->r * scale + 0.2f))) continue;
+        float away = main ? sqrtf(px * px + py * py + pz * pz) - b->r * scale : 1; int l = LEVELS - 1;
+        while (l > 0 && MERGE[l] * metre > 0.5f * away) l--;
+        const Chunk *q = &m->chunk[k];
+        if (q->first[l] != from + count) {
+            if (count) { ID3D12GraphicsCommandList_DrawIndexedInstanced(g.list, count, 1, from, 0, first); drawn += count; }
+            from = q->first[l]; count = 0;
+        }
+        count += q->count[l];
+    }
+    if (count) { ID3D12GraphicsCommandList_DrawIndexedInstanced(g.list, count, 1, from, 0, first); drawn += count; }
+    return drawn;
+}
+
 // Draws must be sorted by view: the shadow maps first, then the main view.
 // A non-empty `shot` path also saves this frame as a BMP.
 int32_t eng_render(const float *frame, size_t nf, const EngDraw *draws, size_t nd, const EngInstance *inst, size_t ni,
@@ -697,6 +833,8 @@ int32_t eng_render(const float *frame, size_t nf, const EngDraw *draws, size_t n
     for (uint32_t view = 0; view <= SHADOWS; view++) {
         bool main = view == SHADOWS;
         D3D12_CPU_DESCRIPTOR_HANDLE rt = rtv(0), ds = dsv(main ? 0 : 1 + view);
+        if (!main && kept >> view & 1) { while (i < nd && draws[i].view == view) i++; continue; }
+        if (!main) drawn_once |= 1u << view;
         if (main) barrier(g.shadow, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         ID3D12GraphicsCommandList_OMSetRenderTargets(l, main ? 1 : 0, main ? &rt : NULL, FALSE, &ds);
         ID3D12GraphicsCommandList_ClearDepthStencilView(l, ds, D3D12_CLEAR_FLAG_DEPTH, main ? 0.0f : 1.0f, 0, 0, NULL);
@@ -723,9 +861,15 @@ int32_t eng_render(const float *frame, size_t nf, const EngDraw *draws, size_t n
                 ID3D12GraphicsCommandList_IASetIndexBuffer(l, &m->ibv);
                 mesh = d->mesh;
             }
+            // Only `model_vs` is known to put things where their instance says.
+            if (m->chunks && d->count == 1 && g.pipe[pipe].flags & INSTANCED && !strcmp(g.pipe[pipe].vs, "model_vs")) {
+                UINT n = draw_chunks(m, &inst[d->first], frame, view, d->first, main ? sh : SHADOW_SIZE);
+                continue;
+            }
             ID3D12GraphicsCommandList_DrawIndexedInstanced(l, m->count, d->count, 0, 0, d->first);
         }
     }
+    kept = 0; hides = 0;
     if (less && stretch(sw, sh)) return -1;
     ID3D12Resource *bb = g.back[IDXGISwapChain3_GetCurrentBackBufferIndex(g.swap)], *rb = NULL;
     UINT pitch = (g.w * 4 + 255) & ~255u;
