@@ -2,9 +2,9 @@
 /// `assets/motion.py` saves the actions of a Blender file as clips.
 namespace khaos
 
-/// How a body stands at one moment: how far its first bone has moved from the rest pose, and how each bone is turned
-/// compared to the one it hangs from.
-pub struct Stance { pub shift: math.Vec3, pub turns: Vec<math.Quat> }
+/// How a body stands at one moment: how each bone is turned compared to the one it hangs from, and how far bones have
+/// moved from the rest pose. In most clips only the first bone moves, and then `shifts` has just that one.
+pub struct Stance { pub shifts: Vec<math.Vec3>, pub turns: Vec<math.Quat> }
 
 /// One recorded movement.
 pub struct Clip {
@@ -15,6 +15,8 @@ pub struct Clip {
     pub travel: f32
     /// Whether the end runs on into the start.
     pub loops: bool
+    /// Whether every bone moves by itself, and not just the first one.
+    pub free: bool
     shifts: Vec<math.Vec3>
     turns: Vec<math.Quat>
 }
@@ -29,17 +31,22 @@ pub fn Clip.read(b: Vec<u8>) -> Option<Clip> {
     if b.len() < 24 || std.bytes.load_u32_le(b, 0) != 0x314F4D4B { return .None }
     let (bones, frames) = (std.bytes.load_u32_le(b, 4), std.bytes.load_u32_le(b, 8))
     if bones == 0 || bones > 256 || frames == 0 || frames > 100000 { return .None }
-    let size = 12 + bones.to_u64() * 8
+    let marks = std.bytes.load_u32_le(b, 20)
+    if marks > 3 { return .None }
+    let moving = if marks & 2 != 0 { bones.to_u64() } else { 1 }
+    let size = moving * 12 + bones.to_u64() * 8
     if b.len() != 24 + frames.to_u64() * size { return .None }
-    let out = Clip { bones, frames, seconds: load_f32(b, 12), travel: load_f32(b, 16), loops: std.bytes.load_u32_le(b, 20) != 0, shifts: [], turns: [] }
+    let out = Clip { bones, frames, seconds: load_f32(b, 12), travel: load_f32(b, 16), loops: marks & 1 != 0, free: marks & 2 != 0, shifts: [], turns: [] }
     if !(out.seconds > 0.0 && out.seconds < 100000.0 && out.travel.abs() < 100000.0) { return .None }
     for f in 0..frames.to_u64() {
         let at = 24 + f * size
-        let shift = math.Vec3.new(load_f32(b, at), load_f32(b, at + 4), load_f32(b, at + 8))
-        if !(shift.length() < 100000.0) { return .None }
-        out.shifts.push(shift)
+        for k in 0..moving {
+            let shift = math.Vec3.new(load_f32(b, at + k * 12), load_f32(b, at + k * 12 + 4), load_f32(b, at + k * 12 + 8))
+            if !(shift.length() < 100000.0) { return .None }
+            out.shifts.push(shift)
+        }
         for k in 0..bones.to_u64() {
-            let q = at + 12 + k * 8
+            let q = at + moving * 12 + k * 8
             out.turns.push(math.Quat.from_xyzw(load_part(b, q), load_part(b, q + 2), load_part(b, q + 4), load_part(b, q + 6)).normalize_or_identity())
         }
     }
@@ -56,8 +63,9 @@ pub fn Clip.at(c: Clip, part: f32) -> Stance {
     let j = if i + 1 < c.frames { i + 1 } else if c.loops { 0 } else { i }
     let t = std.num.clamp(f - i.to_f32(), 0.0, 1.0)
     let n = c.bones.to_u64()
+    let m = if c.free { n } else { 1 }
     let (a, b) = (i.to_u64(), j.to_u64())
-    Stance { shift: c.shifts[a].lerp(c.shifts[b], t), turns: [between(c.turns[a * n + q], c.turns[b * n + q], t) for q in 0..n] }
+    Stance { shifts: [c.shifts[a * m + q].lerp(c.shifts[b * m + q], t) for q in 0..m], turns: [between(c.turns[a * n + q], c.turns[b * n + q], t) for q in 0..n] }
 }
 
 /// The stance this many seconds after the start, at the speed it was recorded.
@@ -68,7 +76,7 @@ fn between(a: math.Quat, b: math.Quat, t: f32) -> math.Quat { a.nlerp(if a.dot(b
 
 /// Part of the way from this stance to another of the same skeleton: 0 is this one, 1 the other.
 pub fn Stance.mix(s: Stance, other: Stance, k: f32) -> Stance {
-    Stance { shift: s.shift.lerp(other.shift, k), turns: [between(s.turns[i], other.turns[i], k) for i in 0..s.turns.len()] }
+    Stance { shifts: [s.shifts[i].lerp(other.shifts[i], k) for i in 0..std.num.min(s.shifts.len(), other.shifts.len())], turns: [between(s.turns[i], other.turns[i], k) for i in 0..s.turns.len()] }
 }
 
 /// Where a bone takes the points that follow it: turned, then shifted.
@@ -85,7 +93,8 @@ pub struct Skeleton { pub joints: Vec<math.Vec3>, pub parents: Vec<u32> }
 pub fn Skeleton.place(s: Skeleton, stance: Stance, body: Placed) -> Vec<Placed> {
     let out: Vec<Placed> = []
     for i in 0..s.joints.len() {
-        let (over, joint) = if i == 0 { (body, s.joints[0].add(stance.shift)) } else { (out[s.parents[i].to_u64()], s.joints[i]) }
+        let over = if i == 0 { body } else { out[s.parents[i].to_u64()] }
+        let joint = if i < stance.shifts.len() { s.joints[i].add(stance.shifts[i]) } else { s.joints[i] }
         let turn = over.turn.mul(stance.turns[i])
         out.push(Placed { turn, shift: over.point(joint).sub(turn.mul_vec3(s.joints[i])) })
     }

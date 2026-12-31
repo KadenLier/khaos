@@ -11,7 +11,7 @@ cbuffer Frame : register(b0) {
     float4 fwd;
     float4x4 shadow[3];
     float4 map;     // map size in metres, samples per side, exposure, colour strength
-    float4 bones[96]; // three rows for each bone, for whatever the game wants to move
+    float4 bones[192]; // three rows for each bone, for whatever the game wants to move
 };
 cbuffer Draw : register(b1) { float4 at; float grid; float view; };
 Texture2D<float4> t_land : register(t0);        // height, normal x, normal z, and one number for the game

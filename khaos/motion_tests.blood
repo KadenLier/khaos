@@ -2,12 +2,14 @@ namespace khaos
 
 fn push_word(mut out: Vec<u8>, x: u32) { for i in 0..4u32 { out.push((x >> (i * 8) & 255).to_u8()) } }
 
-/// A clip of two bones. The second one turns about X by `turn` more every frame.
+/// A clip of two bones. The second one turns about X by `turn` more every frame, and when `loops` has a 2 in it, it
+/// moves along X as well.
 fn sample_clip(frames: u32, loops: u32, turn: f32) -> Vec<u8> {
     let out: Vec<u8> = []
     for x in [0x314F4D4Bu32, 2, frames, std.f32.to_bits(2.0), std.f32.to_bits(3.0), loops] { push_word(mut out, x) }
     for f in 0..frames {
         for x in [0.0f32, f.to_f32(), 0.0] { push_word(mut out, std.f32.to_bits(x)) }
+        if loops & 2 != 0 { for x in [f.to_f32(), 0.0f32, 0.0] { push_word(mut out, std.f32.to_bits(x)) } }
         let half = f.to_f32() * turn * 0.5
         for x in [0.0f32, 0.0, 0.0, 1.0, half.sin(), 0.0, 0.0, half.cos()] {
             let v = (x * 32767.0).round().to_i32().to_u32()
@@ -31,12 +33,12 @@ test "a clip reads back, and a cut or foreign file does not" {
 
 test "a loop runs on into its start, and a single movement stops at its end" {
     let round = Clip.read(sample_clip(4, 1, 0.1)).get()?
-    assert (round.at(0.125).shift.y - 0.5).abs() < 0.001
+    assert (round.at(0.125).shifts[0].y - 0.5).abs() < 0.001
     // Halfway from the last frame back to the first.
-    assert (round.at(0.875).shift.y - 1.5).abs() < 0.001
-    assert (round.at(5.125).shift.y - 0.5).abs() < 0.001 && (round.at(-0.875).shift.y - 0.5).abs() < 0.001
+    assert (round.at(0.875).shifts[0].y - 1.5).abs() < 0.001
+    assert (round.at(5.125).shifts[0].y - 0.5).abs() < 0.001 && (round.at(-0.875).shifts[0].y - 0.5).abs() < 0.001
     let once = Clip.read(sample_clip(4, 0, 0.1)).get()?
-    assert once.at(0.0).shift.y == 0.0 && once.at(1.0).shift.y == 3.0 && once.at(7.0).shift.y == 3.0 && once.after(1.0).shift.y == 1.5
+    assert once.at(0.0).shifts[0].y == 0.0 && once.at(1.0).shifts[0].y == 3.0 && once.at(7.0).shifts[0].y == 3.0 && once.after(1.0).shifts[0].y == 1.5
 }
 
 test "bones hang from each other and keep their length" {
@@ -56,15 +58,22 @@ test "one clip flows into the next without a jump" {
     p.step(0.5, 1.0)
     let before = p.stance(clips)
     p.play(1, 0.4)
-    assert p.stance(clips).shift.distance(before.shift) < 0.001
-    let last = before.shift.y
+    assert p.stance(clips).shifts[0].distance(before.shifts[0]) < 0.001
+    let last = before.shifts[0].y
     for _ in 0..40u32 {
         p.step(0.01, 1.0)
-        let now = p.stance(clips).shift.y
+        let now = p.stance(clips).shifts[0].y
         assert (now - last).abs() < 0.06
         last = now
     }
-    assert !p.done(clips) && last == clips[1].after(p.time).shift.y
+    assert !p.done(clips) && last == clips[1].after(p.time).shifts[0].y
     p.step(5.0, 1.0)
     assert p.done(clips)
+}
+
+test "bones that move by themselves do so on top of the one they hang from" {
+    let c = Clip.read(sample_clip(3, 2, 0.0)).get()?
+    assert c.free && !c.loops
+    let bones = sample_skeleton().place(c.at(0.75), Placed {})
+    assert bones[1].point(math.Vec3.new(0.0, 2.0, 0.0)).distance(math.Vec3.new(1.5, 3.5, 0.0)) < 0.001
 }

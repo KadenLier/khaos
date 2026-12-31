@@ -156,7 +156,7 @@ A PC without speakers stays quiet, and nothing fails.
 **`Pipe.Body`** bends a mesh with bones. Each point follows two of them. In the vertex's `uv`, the lower 16 bits hold the
 first bone plus 256 times the second, and the upper 16 how much the second matters. Put three rows of four numbers for
 each bone in `stage.bones` after `begin`: the rows of the bone's matrix, with its position relative to the camera. There
-is room for 32 bones. Draw it with `stage.add`, once for each shadow map with `.ShadowBody` and once with `.Body`.
+is room for 64 bones. Draw it with `stage.add`, once for each shadow map with `.ShadowBody` and once with `.Body`.
 
 ### Recorded movement
 
@@ -164,7 +164,7 @@ Make the movements in Blender 4.5, each as an action of one armature. The model 
 
     blender -b --disable-autoexec body.blend --python-exit-code 1 -P khaos/assets/motion.py -- OUTPUT_FOLDER
 
-Only the first bone may move; the others turn. The top of [`motion.py`](../khaos/assets/motion.py) says how to set the
+Only the first bone moves and the others just turn, unless the armature has a property `free` of 1. The top of [`motion.py`](../khaos/assets/motion.py) says how to set the
 order of the bones, and which clips loop. A `Skeleton` says where the joints are in the rest pose and what each bone
 hangs from:
 

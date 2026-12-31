@@ -3,7 +3,7 @@
     blender -b --disable-autoexec body.blend --python-exit-code 1 -P motion.py -- OUTPUT_FOLDER
 
 Every action becomes ACTION.motion, played by the first armature. The model faces +Y in Blender, which is -Z in Khaos.
-The first bone moves and turns; all others only turn. Bones go in the order of their number property "bone", or as
+The first bone moves and turns; all others only turn, unless the armature has a property "free" of 1. Bones go in the order of their number property "bone", or as
 they are listed. An action can have two properties: "travel", the metres that one round covers, and "loops" (1 or 0).
 A round's last frame is left out when it loops, because it is the first one again.
 """
@@ -27,16 +27,18 @@ def save(rig, action, path):
     rig.animation_data_create().action = action
     if action.slots: rig.animation_data.action_slot = action.slots[0]
     first, last = (int(round(f)) for f in action.frame_range)
-    loops = int(action.get('loops', 1))
+    loops, free = int(action.get('loops', 1)), int(rig.get('free', 0))
     count = last - first + (0 if loops else 1)
     rate = scene.render.fps / scene.render.fps_base
-    out = bytearray(struct.pack('<4sIIffI', b'KMO1', len(bones), count, (last - first) / rate, action.get('travel', 0.0), loops))
+    out = bytearray(struct.pack('<4sIIffI', b'KMO1', len(bones), count, (last - first) / rate, action.get('travel', 0.0), loops + 2 * free))
     for f in range(first, first + count):
         scene.frame_set(f)
         # How each bone has turned since the rest pose.
         turned = {b.name: rig.pose.bones[b.name].matrix @ b.matrix_local.inverted() for b in bones}
-        shift = TO_ENGINE @ (rig.pose.bones[bones[0].name].matrix.translation - bones[0].matrix_local.translation)
-        out += struct.pack('<3f', *shift)
+        for b in bones if free else bones[:1]:
+            at = rig.pose.bones[b.name].matrix.translation
+            if b.parent: at = turned[b.parent.name].inverted() @ at
+            out += struct.pack('<3f', *(TO_ENGINE @ (at - b.matrix_local.translation)))
         for b in bones:
             m = turned[b.name].to_3x3()
             if b.parent: m = turned[b.parent.name].to_3x3().inverted() @ m
