@@ -17,6 +17,7 @@ change to suit your game. There is no editor and no scene format, and nothing ru
 - **Light:** a sun with three shadow maps, from your feet to the far hills
 - **Many things at once:** thousands of trees or rocks in one draw, swaying in the wind
 - **Detailed models:** pictures for colour, metal, roughness and bumps, and bodies that bend with two bones per point
+- **Real materials:** scanned cloth, leather and metal that hold up near and far, and reflections of the surroundings
 - **Your own shaders:** write a few lines of HLSL on top of the engine's light, shadows and fog
 - **On-screen text and shapes:** any installed Windows font, panels, progress rings and icons
 - **Sound:** up to 40 at once, placed left or right and muffled, plus loops for wind and rain
@@ -105,6 +106,7 @@ stage.finish()
 | [`khaos/stats.blood`](khaos/stats.blood) | Times on the screen |
 | [`khaos/geometry.blood`](khaos/geometry.blood) | Building meshes |
 | [`khaos/canvas.blood`](khaos/canvas.blood) | Painting textures |
+| [`khaos/surface.blood`](khaos/surface.blood) | Scanned surfaces and reflections |
 | [`khaos/ink.blood`](khaos/ink.blood) | Text and shapes on the screen |
 | [`khaos/native/native_win.c`](khaos/native/native_win.c) | Windows, Direct3D 12 and sound |
 | [`khaos/native/khaos.hlsl`](khaos/native/khaos.hlsl) | The shaders |

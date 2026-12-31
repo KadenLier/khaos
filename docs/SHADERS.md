@@ -75,3 +75,52 @@ Two more texture arrays, `t5` and `t6`, are only for you. Fill them with `Native
 ```hlsl
 Texture2DArray<float4> t_mine : register(t5);
 ```
+
+## Scanned surfaces
+
+Photographed materials, such as the free (CC0) ones from [Poly Haven](https://polyhaven.com), look right from near and far
+when their colour, bumps and roughness are made smaller together. `scan_layers` does that, and gives two layers for
+`Native.textures`:
+
+```blood
+// `data` is three square pictures one after the other: colour (3 bytes a pixel), bumps (3, DirectX style), roughness (1).
+let cloth = khaos.scan_layers(data, 512)
+pixels.append_copy(cloth)       // empty when the size doesn't fit
+```
+
+All layers in `Native.textures` have the same size, so use that size here too. Then, in a pixel shader, where `LAYER` is
+the first of the two:
+
+```hlsl
+float2 uv = i.uv.xy;
+KScan m = readScan(LAYER, uv);
+float3 n = scanNormal(normalize(i.n), i.rel, uv, m.slope, 1);
+```
+
+| Name | What it gives |
+|---|---|
+| `readScan(layer, uv)` | `colour`, `roughness` and `slope` (the bumps) |
+| `scanNormal(normal, rel, uv, slope, strength)` | The normal with the bumps on it |
+| `contactSun(rel, normal, far)` | Like `sunlight`, but crisper within a few metres. Give it the normal without bumps |
+| `fibreLight(colour, normal, view, sun, visible, indirect, reflected, roughness, fuzz)` | Light on cloth. `fuzz` is the soft shine at the edges; use 0 for smooth things. `view` points to the camera. Finish with `grade(fog(colour, i.rel))` |
+
+## Reflections
+
+A probe is six pictures of the surroundings, taken once from one place. Metal and glass near it can then reflect them.
+
+1. Define `KHAOS_BAKE_PROBE` before including `khaos.hlsl`, so that `grade` keeps plain light.
+2. Take six square pictures from the same spot, towards -Z, +X, +Z, -X, +Y and -Y, with a field of view of
+   `2.0 * std.f32.atan(1.125)`. Leave out what will use the probe.
+3. Turn each into a layer with `khaos.probe_layer(data, side)` (3 bytes a pixel) and add the six after each other.
+
+| Name | What it gives |
+|---|---|
+| `probeReflection(first, direction, roughness)` | What a surface reflects, blurred when it is rough. `first` is the first of the six layers |
+| `probeDiffuse(first, normal)` | Soft light from all around |
+
+It is a picture of one place at one time: it doesn't follow moving things, and looks wrong far from where it was taken.
+
+## Wind
+
+`model_vs` sways a model by its normal's fourth byte. If you use that byte for something else, give the `Draw` a `grid`
+below zero to keep it still.
