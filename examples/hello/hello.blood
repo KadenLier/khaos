@@ -1,0 +1,54 @@
+/// The smallest game: a floor, a few boxes and a camera. Click to look around, WASD to move, Esc to leave.
+/// `--shot FILE.bmp` saves one picture without showing a window.
+namespace hello
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { khaos.Native } { run(std.os.args()) }
+}
+
+fn run(args: Vec<str>) -> u8 needs { khaos.Native } {
+    let shot = if args.len() > 1 && args[0] == "--shot" { args[1] } else { "" }
+    if !khaos.open("Hello, Khaos", 1280, 720, shot != "") { return 1 }
+    defer khaos.Native.close()
+
+    // Build a mesh once and keep its number.
+    let g = khaos.Geometry {}
+    g.block(math.Vec3.new(0.0, -0.2, 0.0), math.Vec3.new(24.0, 0.2, 24.0), 0.0, khaos.Paint { color: math.Vec3.new(0.20, 0.22, 0.20) })
+    for k in 0..7u32 {
+        let a = k.to_f32() * 0.9
+        let size = math.Vec3.new(1.0, 0.7 + k.to_f32() * 0.4, 1.0)
+        g.block(math.Vec3.new(a.sin() * 4.5, 0.0, a.cos() * 4.5), size, a, khaos.Paint { color: math.Vec3.new(0.55, 0.16 + k.to_f32() * 0.05, 0.10) })
+    }
+    let boxes = khaos.Native.mesh(g.verts, g.indices)
+    if boxes < 0 { return 1 }
+
+    let cam = khaos.Camera { pos: math.Vec3.new(0.0, 2.2, 10.0), pitch: -0.12 }
+    let sky = khaos.Weather { sun: math.Vec3.new(-0.5, 0.6, 0.6).normalize_or_zero(), fog: 0.0008, time: 0.0 }
+    let stage = khaos.Stage {}
+    let input = khaos.Input {}
+    let last = std.perf.now_ns()
+    let last = std.perf.now_ns()
+    khaos.Native.grab(true)
+    while khaos.Native.pump(mut input) != 0 && !input.held(.Escape) {
+        let now = std.perf.now_ns()
+        let step = (now - last).to_f32() / 1.0e9 * 5.0 // five metres a second
+        last = now
+        let now = std.perf.now_ns()
+        let step = (now - last).to_f32() / 1.0e9 * 5.0 // five metres a second
+        last = now
+        cam.look(input.mouse_dx, input.mouse_dy)
+        let ahead = cam.forward()
+        if input.held(.W) { cam.pos = cam.pos.add(ahead.scale(step)) }
+        if input.held(.S) { cam.pos = cam.pos.sub(ahead.scale(step)) }
+        if input.held(.D) { cam.pos = cam.pos.add(cam.right().scale(step)) }
+        if input.held(.A) { cam.pos = cam.pos.sub(cam.right().scale(step)) }
+
+        // Say what is there. The stage draws it, shadows included.
+        stage.begin(cam, sky, input)
+        stage.place(.Solid, boxes.to_u32(), [khaos.Instance.new(math.Vec3.ZERO, 0.0, 1.0, 0.5)], 18.0)
+        stage.sky()
+        if !stage.finish([], shot) { return 1 }
+        if shot != "" { break }
+    }
+    0
+}

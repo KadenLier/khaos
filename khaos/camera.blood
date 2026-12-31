@@ -1,0 +1,124 @@
+/// A first-person camera, the sun, and what each of them can see.
+/// Yaw 0 looks along -Z; positive yaw turns left; pitch is up.
+namespace khaos
+
+@derive(Copy)
+pub struct Camera {
+    pub pos: math.Vec3
+    pub yaw: f32 = 0.0
+    pub pitch: f32 = 0.0
+    pub fov: f32 = 1.05
+    /// Tilts the view; above zero the right side goes down.
+    pub roll: f32 = 0.0
+}
+
+/// The width of the view compared with the normal one: 1 is normal, and 0.5 makes things look twice as big.
+pub fn Camera.shrink(c: Camera) -> f32 { (c.fov * 0.5).tan() / (Camera { pos: c.pos }.fov * 0.5).tan() }
+
+pub fn Camera.forward(c: Camera) -> math.Vec3 {
+    let k = c.pitch.cos()
+    math.Vec3.new(-c.yaw.sin() * k, c.pitch.sin(), -c.yaw.cos() * k)
+}
+
+pub fn Camera.right(c: Camera) -> math.Vec3 {
+    let flat = math.Vec3.new(c.yaw.cos(), 0.0, -c.yaw.sin())
+    if c.roll == 0.0 { return flat }
+    flat.scale(c.roll.cos()).sub(flat.cross(c.forward()).scale(c.roll.sin()))
+}
+
+pub fn Camera.look(mut c: Camera, dx: f32, dy: f32) {
+    c.yaw -= dx * 0.0022
+    c.pitch = std.num.clamp(c.pitch - dy * 0.0022, -1.5, 1.5)
+}
+
+/// Shadow maps, near to far. Each covers a square this many metres from its centre.
+pub const SHADOW_VIEWS: u32 = 3
+const SHADOW_TEXELS: f32 = 2048.0
+const SHADOW_DEPTH: f32 = 900.0
+
+pub fn shadow_reach(view: u32) -> f32 {
+    if view == 0 { 16.0 } else if view == 1 { 60.0 } else { 230.0 }
+}
+
+/// Something that decides what is worth drawing: the camera's frustum, or one shadow map's square.
+@derive(Copy)
+pub struct Eye {
+    pub pos: math.Vec3
+    right: math.Vec3
+    up: math.Vec3
+    fwd: math.Vec3
+    side: (f32, f32)
+    top: (f32, f32)
+    pub reach: f32
+    camera: bool
+}
+
+/// Whether a ball might be visible. It may say yes to something just outside, never no to something inside.
+pub fn Eye.sees(e: Eye, p: math.Vec3, radius: f32) -> bool {
+    let d = p.sub(e.pos)
+    let x = d.dot(e.right).abs()
+    let y = d.dot(e.up).abs()
+    if !e.camera { return x < e.reach + radius && y < e.reach + radius }
+    let z = d.dot(e.fwd)
+    z > -radius && x * e.side.0 - z * e.side.1 < radius && y * e.top.0 - z * e.top.1 < radius
+}
+
+pub fn Camera.eye(c: Camera, aspect: f32) -> Eye {
+    let f = c.forward()
+    let r = c.right()
+    let half = c.fov * 0.5
+    let wide = std.f32.atan(half.tan() * aspect)
+    Eye { pos: c.pos, right: r, up: r.cross(f), fwd: f, side: (wide.cos(), wide.sin()), top: (half.cos(), half.sin()), reach: 0.0, camera: true }
+}
+
+/// The square of ground shadow map `view` covers, moved in whole texels so shadows don't crawl.
+pub fn Camera.shadow_eye(c: Camera, sun: math.Vec3, view: u32) -> Eye {
+    let reach = shadow_reach(view)
+    let r = math.Vec3.Y.cross(sun).normalize_or_zero()
+    let u = sun.cross(r)
+    let mid = c.pos.add(c.forward().scale(reach * 0.7))
+    let texel = reach * 2.0 / SHADOW_TEXELS
+    let a = (mid.dot(r) / texel).floor() * texel
+    let b = (mid.dot(u) / texel).floor() * texel
+    let pos = r.scale(a).add(u.scale(b)).add(sun.scale(mid.dot(sun)))
+    Eye { pos, right: r, up: u, fwd: sun, side: (0.0, 0.0), top: (0.0, 0.0), reach, camera: false }
+}
+
+fn put(mut out: Vec<f32>, x: f32, y: f32, z: f32, w: f32) {
+    out.push(x)
+    out.push(y)
+    out.push(z)
+    out.push(w)
+}
+
+/// `sun` points towards the sun and has length 1. A `fog` of 0.0005 is a hazy day. `time` is in seconds, for wind
+/// and waves. `exposure` and `colour` are 1 for a normal picture.
+@derive(Copy)
+pub struct Weather { pub sun: math.Vec3, pub fog: f32, pub time: f32, pub exposure: f32 = 1.0, pub colour: f32 = 1.0 }
+
+/// The per-frame shader constants, in the order `khaos.hlsl` declares them. The map's size
+/// and samples only matter with a terrain; give the numbers that `Native.map` got.
+pub fn Camera.constants(c: Camera, aspect: f32, sky: Weather, map_size: f32 = 1.0, map_samples: u32 = 1) -> Vec<f32> {
+    let f = c.forward()
+    let r = c.right()
+    let u = r.cross(f)
+    let view = math.Mat4.look_to_rh(math.Vec3.ZERO, f, u)
+    let m = math.Mat4.perspective_infinite_reverse_rh(c.fov, aspect, 0.1).mul(view)
+    let t = (c.fov * 0.5).tan()
+    let out: Vec<f32> = []
+    for v in [m.x_axis, m.y_axis, m.z_axis, m.w_axis, c.pos.extend(sky.fog), sky.sun.extend(sky.time), r.scale(t * aspect).extend(0.0), u.scale(t).extend(0.0), f.extend(0.0)] {
+        put(mut out, v.x, v.y, v.z, v.w)
+    }
+    for i in 0..SHADOW_VIEWS {
+        let e = c.shadow_eye(sky.sun, i)
+        let k = 1.0 / e.reach
+        let d = 1.0 / SHADOW_DEPTH
+        let mid = e.pos.sub(c.pos)
+        put(mut out, e.right.x * k, e.up.x * k, -e.fwd.x * d, 0.0)
+        put(mut out, e.right.y * k, e.up.y * k, -e.fwd.y * d, 0.0)
+        put(mut out, e.right.z * k, e.up.z * k, -e.fwd.z * d, 0.0)
+        put(mut out, -mid.dot(e.right) * k, -mid.dot(e.up) * k, 0.5 + mid.dot(e.fwd) * d, 1.0)
+    }
+    put(mut out, map_size, map_samples.to_f32(), sky.exposure, sky.colour)
+    out
+}

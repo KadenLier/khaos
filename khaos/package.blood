@@ -1,0 +1,18 @@
+/// `khaos`: a game engine for Blood. Blood on top, one small C file for Windows and Direct3D 12.
+/// Nothing in here may mention a specific game.
+Package {
+    name: "khaos"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "math", source: .Blood, caps: [] },
+        Dep { name: "noise", source: .Blood, caps: [] },
+    ]
+    ffi: Ffi {
+        symbols: ["eng_*"]
+        windows: Link {
+            c_sources: ["native/native_win.c"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS", "-Wall", "-Wextra"]
+            libs: ["d3d12", "dxgi", "d3dcompiler", "dxguid", "user32", "gdi32", "xaudio2", "ole32"]
+        }
+    }
+}

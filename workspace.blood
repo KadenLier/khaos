@@ -1,0 +1,5 @@
+/// Khaos, a game engine for Blood, and small games that show how to use it.
+Workspace {
+    members: ["khaos", "examples/*"]
+    toolchain: "0.0.28"
+}

@@ -1,0 +1,217 @@
+/// Painting textures in code, and taking pictures of models for use at a distance.
+/// Canvas colours are linear light. X runs right and Y runs down, in pixels.
+namespace khaos
+
+pub struct Canvas { pub size: u32, pub tile: bool, pub px: Vec<math.Vec4> }
+
+/// A canvas filled with `color`. Transparent canvases still need a colour near what is painted on
+/// them, because it bleeds into the edges. A `tile` canvas wraps round at its edges.
+pub fn Canvas.new(size: u32, color: math.Vec3, alpha: f32, tile: bool) -> Canvas {
+    Canvas { size, tile, px: Vec.filled(size.to_u64() * size.to_u64(), color.extend(alpha)) }
+}
+
+pub fn Canvas.dab(mut c: Canvas, x: i32, y: i32, color: math.Vec3, cover: f32) {
+    let n = c.size.to_i32()
+    let px = x
+    let py = y
+    if c.tile {
+        px = ((x % n) + n) % n
+        py = ((y % n) + n) % n
+    } else if x < 0 || y < 0 || x >= n || y >= n {
+        return
+    }
+    let i = (py * n + px).to_u64()
+    let old = c.px[i]
+    let k = std.num.clamp(cover, 0.0, 1.0)
+    c.px[i] = old.truncate().lerp(color, k).extend(std.num.max(old.w, k))
+}
+
+/// A tapered line, lit from the left so it looks round.
+pub fn Canvas.stroke(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, w0: f32, w1: f32, color: math.Vec3) {
+    let r = std.num.max(w0, w1) * 0.5 + 1.0
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let len2 = std.num.max(dx * dx + dy * dy, 0.0001)
+    let len = len2.sqrt()
+    for y in (std.num.min(y0, y1) - r).floor().to_i32()..=(std.num.max(y0, y1) + r).to_i32() {
+        for x in (std.num.min(x0, x1) - r).floor().to_i32()..=(std.num.max(x0, x1) + r).to_i32() {
+            let px = x.to_f32() + 0.5 - x0
+            let py = y.to_f32() + 0.5 - y0
+            let t = std.num.clamp((px * dx + py * dy) / len2, 0.0, 1.0)
+            let ex = px - dx * t
+            let ey = py - dy * t
+            let half = (w0 + (w1 - w0) * t) * 0.5
+            let cover = half + 0.5 - (ex * ex + ey * ey).sqrt()
+            if cover > 0.0 {
+                let side = std.num.clamp((px * dy - py * dx) / (len * std.num.max(half, 0.5)), -1.0, 1.0)
+                c.dab(x, y, color.scale(1.0 + side * 0.22), cover)
+            }
+        }
+    }
+}
+
+/// A leaf growing from (x, y) along `angle` (0 is right, positive is down).
+pub fn Canvas.leaf(mut c: Canvas, x: f32, y: f32, angle: f32, len: f32, width: f32, color: math.Vec3) {
+    let ca = angle.cos()
+    let sa = angle.sin()
+    let r = len + 1.0
+    for iy in (y - r).floor().to_i32()..=(y + r).to_i32() {
+        for ix in (x - r).floor().to_i32()..=(x + r).to_i32() {
+            let px = ix.to_f32() + 0.5 - x
+            let py = iy.to_f32() + 0.5 - y
+            let u = (px * ca + py * sa) / len
+            if u <= 0.0 || u >= 1.0 { continue }
+            let v = py * ca - px * sa
+            let half = width * 0.5 * (4.0 * u * (1.0 - u)).sqrt() * (1.15 - 0.45 * u)
+            let cover = half + 0.5 - v.abs()
+            if cover > 0.0 {
+                let vein = if v.abs() < 0.8 { 0.72f32 } else if v > 0.0 { 1.12 } else { 0.92 }
+                c.dab(ix, iy, color.scale(vein), cover)
+            }
+        }
+    }
+}
+
+/// Tiling noise from 0 to 1 at a pixel of a `size` texture, with `px` by `py` bumps across it.
+pub fn grain(x: u32, y: u32, size: u32, px: i32, py: i32, octaves: u32, seed: u32) -> f32 {
+    let u = x.to_f32() / size.to_f32() * px.to_f32()
+    let v = y.to_f32() / size.to_f32() * py.to_f32()
+    std.num.clamp(noise.periodic_fbm2(u, v, px, py, octaves, 0.55, seed) * 0.8 + 0.5, 0.0, 1.0)
+}
+
+/// A tiling surface that fades between two colours by noise: soil, bark, plaster, rust.
+pub fn surface(size: u32, dark: math.Vec3, light: math.Vec3, px: i32, py: i32, octaves: u32, contrast: f32, seed: u32) -> Canvas {
+    let c = Canvas.new(size, dark, 1.0, true)
+    for y in 0..size {
+        for x in 0..size {
+            let k = std.num.clamp((grain(x, y, size, px, py, octaves, seed) - 0.5) * contrast + 0.5, 0.0, 1.0)
+            c.px[(y * size + x).to_u64()] = dark.lerp(light, k).extend(1.0)
+        }
+    }
+    c
+}
+
+/// The noise that the engine's shaders use for clouds, waves and ground. Put it in layer 1 of `Native.textures`.
+pub fn noise_layer(size: u32, seed: u32) -> Canvas {
+    let c = Canvas.new(size, math.Vec3.ZERO, 1.0, true)
+    for y in 0..size {
+        for x in 0..size {
+            let a = grain(x, y, size, 5, 5, 7, seed)
+            let b = grain(x, y, size, 9, 9, 6, seed + 1)
+            c.px[(y * size + x).to_u64()] = math.Vec4.new(a * a, b * b, 0.0, 1.0)
+        }
+    }
+    c
+}
+
+/// The canvas and every smaller size down to one pixel.
+pub fn mips(move c: Canvas) -> Vec<Canvas> {
+    let out: Vec<Canvas> = [move c]
+    while out[out.len() - 1].size > 1 {
+        let big = out.len() - 1
+        let n = out[big].size / 2
+        let small = Canvas.new(n, math.Vec3.ZERO, 0.0, out[big].tile)
+        for y in 0..n {
+            for x in 0..n {
+                let sum = math.Vec3.ZERO
+                let alpha: f32 = 0.0
+                let weight: f32 = 0.0
+                for k in 0..4u32 {
+                    let p = out[big].px[((y * 2 + k / 2) * n * 2 + x * 2 + k % 2).to_u64()]
+                    let w = p.w + 0.004
+                    sum = sum.add(p.truncate().scale(w))
+                    alpha += p.w * 0.25
+                    weight += w
+                }
+                small.px[(y * n + x).to_u64()] = sum.scale(1.0 / weight).extend(alpha)
+            }
+        }
+        out.push(move small)
+    }
+    out
+}
+
+/// Packs a mip chain for `Native.textures`.
+pub fn pack(chain: Vec<Canvas>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in chain {
+        for p in c.px {
+            out.push(unorm(p.x.sqrt(), 255.0) | (unorm(p.y.sqrt(), 255.0) << 8) | (unorm(p.z.sqrt(), 255.0) << 16) | (unorm(p.w, 255.0) << 24))
+        }
+    }
+    out
+}
+
+fn byte(x: u32, shift: u32) -> f32 { ((x >> shift) & 255).to_f32() / 255.0 }
+
+/// A side-on picture of a model, `half` metres to each side and `height` metres tall.
+pub fn portrait(parts: [Geometry], textures: [Vec<Canvas>], size: u32, half: f32, height: f32) -> Canvas {
+    let out = Canvas.new(size, math.Vec3.ZERO, 0.0, false)
+    let depth: Vec<f32> = Vec.filled(size.to_u64() * size.to_u64(), -1.0e9)
+    let n = size.to_f32()
+    for g in parts {
+        let t: u64 = 0
+        while t + 2 < g.indices.len() {
+            let a = g.verts[g.indices[t].to_u64()]
+            let b = g.verts[g.indices[t + 1].to_u64()]
+            let c = g.verts[g.indices[t + 2].to_u64()]
+            t += 3
+            let ax = (a.px / half * 0.5 + 0.5) * n
+            let bx = (b.px / half * 0.5 + 0.5) * n
+            let cx = (c.px / half * 0.5 + 0.5) * n
+            let ay = (1.0 - a.py / height) * n
+            let by = (1.0 - b.py / height) * n
+            let cy = (1.0 - c.py / height) * n
+            let area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay)
+            if area.abs() < 0.0001 { continue }
+            let layer = (a.color >> 24).to_u64()
+            let chain = textures[layer]
+            let level = std.num.min(2u64, chain.len() - 1)
+            let tn = chain[level].size
+            let x0 = std.num.max(std.num.min(ax, std.num.min(bx, cx)).floor().to_i32(), 0)
+            let x1 = std.num.min(std.num.max(ax, std.num.max(bx, cx)).to_i32(), size.to_i32() - 1)
+            let y0 = std.num.max(std.num.min(ay, std.num.min(by, cy)).floor().to_i32(), 0)
+            let y1 = std.num.min(std.num.max(ay, std.num.max(by, cy)).to_i32(), size.to_i32() - 1)
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let px = x.to_f32() + 0.5
+                    let py = y.to_f32() + 0.5
+                    let wb = ((px - ax) * (cy - ay) - (cx - ax) * (py - ay)) / area
+                    let wc = ((bx - ax) * (py - ay) - (px - ax) * (by - ay)) / area
+                    let wa = 1.0 - wb - wc
+                    if wa < 0.0 || wb < 0.0 || wc < 0.0 { continue }
+                    let z = a.pz * wa + b.pz * wb + c.pz * wc
+                    let i = (y.to_u32() * size + x.to_u32()).to_u64()
+                    if z <= depth[i] { continue }
+                    let u = (a.uv & 65535).to_f32() * wa + (b.uv & 65535).to_f32() * wb + (c.uv & 65535).to_f32() * wc
+                    let v = (a.uv >> 16).to_f32() * wa + (b.uv >> 16).to_f32() * wb + (c.uv >> 16).to_f32() * wc
+                    let tx = std.num.min(((u * 16.0 / 65535.0).fract() * tn.to_f32()).to_u32(), tn - 1)
+                    let ty = std.num.min(((v * 16.0 / 65535.0).fract() * tn.to_f32()).to_u32(), tn - 1)
+                    let p = chain[level].px[(ty * tn + tx).to_u64()]
+                    if p.w < 0.4 { continue }
+                    depth[i] = z
+                    let tint = math.Vec3.new(
+                        byte(a.color, 0) * wa + byte(b.color, 0) * wb + byte(c.color, 0) * wc,
+                        byte(a.color, 8) * wa + byte(b.color, 8) * wb + byte(c.color, 8) * wc,
+                        byte(a.color, 16) * wa + byte(b.color, 16) * wb + byte(c.color, 16) * wc,
+                    )
+                    out.px[i] = p.truncate().mul(tint.mul(tint)).extend(1.0)
+                }
+            }
+        }
+    }
+    // Give empty pixels the average colour, so edges don't darken when the picture shrinks.
+    let sum = math.Vec3.ZERO
+    let count: f32 = 0.0
+    for p in out.px {
+        if p.w > 0.5 {
+            sum = sum.add(p.truncate())
+            count += 1.0
+        }
+    }
+    let mean = sum.scale(1.0 / std.num.max(count, 1.0)).extend(0.0)
+    for p in mut out.px {
+        if p.w < 0.5 { p = mean }
+    }
+    out
+}

@@ -1,0 +1,117 @@
+/// Flat shapes and text drawn over the finished picture, for menus and on-screen information.
+namespace khaos
+
+/// Colours that ink can take. `shade` still sets how bright they are.
+@derive(Copy, Eq)
+pub enum Hue { White, Red, Amber, Blue }
+
+fn Hue.code(h: Hue) -> u32 {
+    match h {
+        .White => 0
+        .Red => 1
+        .Amber => 2
+        .Blue => 3
+    }
+}
+
+/// Positions and sizes are in pixels from the window's top left. `shade` runs from 0 (black) to 1
+/// (white) and `alpha` from 0 (invisible) to 1 (solid).
+pub struct Ink {
+    widths: Vec<f32>
+    screen: math.Vec2 = math.Vec2 { x: 1.0, y: 1.0 }
+    /// Used for everything drawn until it is changed again.
+    pub hue: Hue = .White
+    /// Writes words in capitals as normal sentences. A letter by itself stays a capital.
+    pub plain: bool = false
+    /// Everything drawn is this solid, on top of its own `alpha`.
+    pub fade: f32 = 1.0
+    pub draws: Vec<Draw> = []
+}
+
+const SOLID: u32 = 0
+
+/// Loads a font that is installed in Windows. Call this once, after opening the window.
+pub fn Ink.load(font: str) -> Option<Ink> needs { Native } {
+    let widths: Vec<f32> = Vec.filled(95, 0.0)
+    if Native.font(std.bytes.of_str(font), mut widths) != 0 { return .None }
+    .Some(Ink { widths })
+}
+
+/// Starts a new frame with nothing drawn.
+pub fn Ink.clear(mut k: Ink, width: u32, height: u32) {
+    k.draws.clear()
+    k.hue = .White
+    k.plain = false
+    k.fade = 1.0
+    k.screen = math.Vec2 { x: std.num.max(width, 1).to_f32(), y: std.num.max(height, 1).to_f32() }
+}
+
+fn Ink.put(mut k: Ink, x: f32, y: f32, w: f32, h: f32, glyph: u32, shade: f32, alpha: f32) {
+    let s = (std.num.clamp(shade, 0.0, 1.0) * 127.0).to_u32()
+    let a = (std.num.clamp(alpha * k.fade, 0.0, 1.0) * 63.0 + 0.5).to_u32()
+    let code = (glyph + s * 256 + a * 32768 + k.hue.code() * 2097152).to_f32()
+    k.draws.push(Draw { view: SHADOW_VIEWS, pipe: Pipe.Ink.code(), mesh: 0, x: x / k.screen.x, y: y / k.screen.y, z: w / k.screen.x, w: h / k.screen.y, grid: code })
+}
+
+pub fn Ink.rect(mut k: Ink, x: f32, y: f32, w: f32, h: f32, shade: f32, alpha: f32) { k.put(x, y, w, h, SOLID, shade, alpha) }
+
+/// One of the game's icons, counted from 0. There can be 128. `turned` ones are turned a quarter clockwise.
+pub fn Ink.picture(mut k: Ink, x: f32, y: f32, w: f32, h: f32, number: u32, shade: f32, alpha: f32, turned: bool = false) {
+    if number >= 128 { return }
+    k.put(x, y, w, h, 128 + number, shade, alpha)
+    // The highest bit that a 32-bit float still holds exactly.
+    if turned { k.draws[k.draws.len() - 1].grid += 8388608.0 }
+}
+
+/// A rifle scope's view over a window this big: black all round, with a crosshair.
+pub fn Ink.scope(mut k: Ink, w: f32, h: f32) { k.put(0.0, 0.0, w, h, 1, 1.0, 1.0) }
+
+/// The burst at the end of a gun. `turn` changes its shape.
+pub fn Ink.flash(mut k: Ink, x: f32, y: f32, size: f32, turn: f32, alpha: f32) { k.put(x, y, size, size, 2, turn, alpha) }
+
+/// A soft round cloud.
+pub fn Ink.smoke(mut k: Ink, x: f32, y: f32, size: f32, shade: f32, alpha: f32) { k.put(x, y, size, size, 3, shade, alpha) }
+
+/// A circle that fills up clockwise from the top. `part` runs from 0 to 1.
+pub fn Ink.ring(mut k: Ink, x: f32, y: f32, size: f32, part: f32, alpha: f32) { k.put(x - size * 0.5, y - size * 0.5, size, size, 4, part, alpha) }
+
+/// A dark, slightly worn plate with straight edges.
+pub fn Ink.panel(mut k: Ink, x: f32, y: f32, w: f32, h: f32, shade: f32, alpha: f32) { k.put(x, y, w, h, 9, shade, alpha) }
+
+/// Small signs: 0 is a heart, 1 a fork and knife, 2 a drop and 3 an arrow pointing down.
+pub fn Ink.sign(mut k: Ink, x: f32, y: f32, size: f32, kind: u32, shade: f32, alpha: f32) { k.put(x, y, size, size, 5 + kind, shade, alpha) }
+
+fn is_letter(c: u64) -> bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+
+/// The character to write for number `i` of a text.
+fn Ink.letter(k: Ink, s: str, i: u64) -> u64 {
+    let c = s.byte(i).to_u64()
+    if !k.plain || c < 65 || c > 90 || i == 0 { return c }
+    let last = s.byte(i - 1).to_u64()
+    let alone = !is_letter(last) && (i + 1 == s.len() || !is_letter(s.byte(i + 1).to_u64()))
+    let starts = i > 1 && last == 32 && s.byte(i - 2) == 32
+    if alone || starts { c } else { c + 32 }
+}
+
+/// How wide `s` is when written at `size` pixels.
+pub fn Ink.width(k: Ink, s: str, size: f32) -> f32 {
+    let w: f32 = 0.0
+    for i in 0..s.len() {
+        let c = k.letter(s, i)
+        if c >= 32 && c < 127 { w += k.widths[c - 32] * size }
+    }
+    w
+}
+
+/// Writes plain English letters, digits and signs. Anything else is left out.
+pub fn Ink.text(mut k: Ink, x: f32, y: f32, size: f32, s: str, shade: f32, alpha: f32) {
+    // Each character sits in a 64-pixel cell drawn at 44, six pixels in from the left.
+    let u = size / 44.0
+    let pen = x
+    for i in 0..s.len() {
+        let c = k.letter(s, i)
+        if c < 32 || c >= 127 { continue }
+        if c > 32 { k.put(pen - 6.0 * u, y - 2.0 * u, 64.0 * u, 64.0 * u, c.to_u32(), shade, alpha) }
+        pen += k.widths[c - 32] * size
+    }
+}

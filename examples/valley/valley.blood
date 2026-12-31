@@ -1,0 +1,234 @@
+/// A valley by the sea to walk around in: hills, a few hundred trees, waves, wind and words on the screen.
+/// Click to look around, WASD to walk, Shift to run, Space to jump, Esc to leave.
+/// `--shot FILE.bmp` saves one picture without showing a window.
+namespace valley
+
+const SIZE: f32 = 512.0
+const SAMPLES: u32 = 257
+/// Squares of terrain along each side, and triangles along each of those.
+const PATCHES: u32 = 8
+const CELLS: u32 = 32
+
+/// Texture numbers. The engine expects noise in 1 and the ground from 2 on: open, under trees, path, sand, rock.
+const BARK: u32 = 7
+const LEAVES: u32 = 8
+
+struct Land { heights: Vec<f32> }
+
+fn shape(x: f32, z: f32) -> f32 {
+    let hills = noise.Noise { seed: 7 }.fractal2(x / 150.0, z / 150.0, noise.Fractal { octaves: 5 }).value * 34.0
+    let away = (x - SIZE * 0.5).abs() / (SIZE * 0.5)
+    // Hills at the sides, a flat middle, and the sea to the south.
+    let shore = std.num.clamp((SIZE * 0.80 - z) / 90.0, -0.35, 1.0)
+    (4.0 + away * away * 58.0 + hills * (0.25 + away)) * shore
+}
+
+fn Land.at(l: Land, i: u32, j: u32) -> f32 { l.heights[(std.num.min(j, SAMPLES - 1) * SAMPLES + std.num.min(i, SAMPLES - 1)).to_u64()] }
+
+fn Land.height(l: Land, x: f32, z: f32) -> f32 {
+    let step = SIZE / (SAMPLES - 1).to_f32()
+    let u = std.num.clamp(x / step, 0.0, (SAMPLES - 1).to_f32())
+    let v = std.num.clamp(z / step, 0.0, (SAMPLES - 1).to_f32())
+    let (i, j) = (u.to_u32(), v.to_u32())
+    let (a, b) = (u - i.to_f32(), v - j.to_f32())
+    (l.at(i, j) * (1.0 - a) + l.at(i + 1, j) * a) * (1.0 - b) + (l.at(i, j + 1) * (1.0 - a) + l.at(i + 1, j + 1) * a) * b
+}
+
+/// How much wood there is at a place, from 0 to 1.
+fn wooded(x: f32, z: f32) -> f32 { std.num.clamp((noise.Noise { seed: 21 }.fractal2(x / 60.0, z / 60.0, noise.Fractal { octaves: 3 }).value + (x - SIZE * 0.5).abs() / 240.0 - 0.30) * 4.0, 0.0, 1.0) }
+
+/// Sends the terrain to the graphics card.
+fn Land.send(l: Land) -> bool needs { khaos.Native } {
+    let step = SIZE / (SAMPLES - 1).to_f32()
+    let land: Vec<f32> = []
+    let mask: Vec<u32> = []
+    for j in 0..SAMPLES {
+        for i in 0..SAMPLES {
+            let (x, z) = (i.to_f32() * step, j.to_f32() * step)
+            let h = l.at(i, j)
+            let n = math.Vec3.new(l.height(x - step, z) - l.height(x + step, z), step * 2.0, l.height(x, z - step) - l.height(x, z + step)).normalize_or_zero()
+            for v in [h, n.x, n.z, 0.0] { land.push(v) }
+            let sand = std.num.clamp((2.2 - h) * 0.8, 0.0, 1.0)
+            mask.push((wooded(x, z) * (1.0 - sand) * 255.0).to_u32() | ((sand * 255.0).to_u32() << 16))
+        }
+    }
+    khaos.Native.map(land, mask, SAMPLES) == 0
+}
+
+fn rgb(r: f32, g: f32, b: f32) -> math.Vec3 { math.Vec3.new(r, g, b) }
+
+fn paint_leaves(size: u32) -> khaos.Canvas {
+    let c = khaos.Canvas.new(size, rgb(0.06, 0.09, 0.025), 0.0, false)
+    let r = std.rand.seeded(5)
+    for _ in 0..260u32 {
+        let a = r.range_f32(0.0, std.f32.TAU)
+        let d = r.unit_f32().sqrt() * 0.42
+        let mid = size.to_f32() * 0.5
+        let green = rgb(0.055, 0.078, 0.028).lerp(rgb(0.150, 0.125, 0.040), r.unit_f32())
+        c.leaf(mid + a.cos() * d * mid * 2.0, mid + a.sin() * d * mid * 2.0, r.range_f32(0.0, std.f32.TAU), 19.0, 11.0, green)
+    }
+    c
+}
+
+fn send_textures() -> bool needs { khaos.Native } {
+    let n: u32 = 256
+    let pixels: Vec<u32> = []
+    let all: Vec<khaos.Canvas> = [
+        khaos.Canvas.new(n, math.Vec3.ONE, 1.0, true)
+        khaos.noise_layer(n, 1)
+        khaos.surface(n, rgb(0.040, 0.046, 0.022), rgb(0.135, 0.125, 0.066), 26, 26, 5, 2.4, 2)
+        khaos.surface(n, rgb(0.034, 0.027, 0.017), rgb(0.115, 0.082, 0.046), 24, 24, 5, 2.4, 3)
+        khaos.surface(n, rgb(0.070, 0.052, 0.034), rgb(0.180, 0.145, 0.100), 6, 6, 6, 1.8, 4)
+        khaos.surface(n, rgb(0.260, 0.220, 0.150), rgb(0.420, 0.370, 0.270), 12, 12, 6, 1.5, 5)
+        khaos.surface(n, rgb(0.080, 0.080, 0.075), rgb(0.330, 0.320, 0.300), 4, 6, 7, 2.0, 6)
+        khaos.surface(n, rgb(0.040, 0.030, 0.020), rgb(0.170, 0.130, 0.090), 12, 3, 5, 2.0, 7)
+        paint_leaves(n)
+    ]
+    let count = all.len().to_u32()
+    for c in move all { pixels.append_copy(khaos.pack(khaos.mips(c))) }
+    khaos.Native.textures(pixels, n, count) == 0
+}
+
+/// A tree in two meshes, wood and leaves, because leaves are drawn differently.
+fn tree() -> (khaos.Geometry, khaos.Geometry) {
+    let wood = khaos.Geometry {}
+    let green = khaos.Geometry {}
+    let bark = khaos.Paint { color: math.Vec3.ONE, layer: BARK }
+    let r = std.rand.seeded(11)
+    let top = math.Vec3.new(0.25, 6.4, 0.1)
+    wood.limb(math.Vec3.new(0.0, -0.4, 0.0), top, 0.24, 0.06, 9, bark)
+    for k in 0..15u32 {
+        let up = 0.42 + k.to_f32() / 15.0 * 0.56
+        let a = k.to_f32() * 2.4
+        let reach = (1.15 - up) * 2.9 + 0.5
+        let from = top.scale(up)
+        let tip = from.add(math.Vec3.new(a.cos() * reach, reach * 0.45, a.sin() * reach))
+        wood.limb(from, tip, 0.07, 0.02, 5, bark)
+        for _ in 0..7u32 {
+            let at = from.lerp(tip, r.range_f32(0.35, 1.15)).add(math.Vec3.new(r.range_f32(-0.5, 0.5), r.range_f32(-0.4, 0.5), r.range_f32(-0.5, 0.5)))
+            let side = math.Vec3.new(r.range_f32(-1.0, 1.0), r.range_f32(-0.4, 0.4), r.range_f32(-1.0, 1.0)).normalize_or_zero().scale(0.85)
+            let rise = math.Vec3.new(r.range_f32(-0.4, 0.4), 1.0, r.range_f32(-0.4, 0.4)).normalize_or_zero().scale(0.85)
+            // Normals that point out of the crown make many flat pictures look like one round thing.
+            let out = at.sub(math.Vec3.new(0.0, 3.6, 0.0)).normalize_or_zero()
+            let paint = khaos.Paint { color: math.Vec3.ONE, layer: LEAVES, sway: 0.7 }
+            let a = green.vertex(at.sub(side).sub(rise), out, 0.0, 1.0, paint)
+            let b = green.vertex(at.add(side).sub(rise), out, 1.0, 1.0, paint)
+            let c = green.vertex(at.add(side).add(rise), out, 1.0, 0.0, paint)
+            let d = green.vertex(at.sub(side).add(rise), out, 0.0, 0.0, paint)
+            green.triangle(a, b, c)
+            green.triangle(a, c, d)
+        }
+    }
+    (wood, green)
+}
+
+/// Six seconds of wind that joins up with itself.
+fn wind() -> Vec<f32> {
+    let n: u64 = 288000
+    let r = std.rand.seeded(3)
+    let low: f32 = 0.0
+    let out: Vec<f32> = []
+    for i in 0..n + 48000 {
+        let t = i.to_f32() / n.to_f32() * std.f32.TAU
+        low += (r.range_f32(-1.0, 1.0) - low) * (0.03 + 0.015 * (t * 2.0).sin())
+        let v = low * (1.0 + 0.5 * t.sin() + 0.3 * (t * 3.0).sin())
+        // The last second fades into the first.
+        if i < n { out.push(v) } else {
+            let k = i - n
+            let f = k.to_f32() / 48000.0
+            out[k] = out[k] * f + v * (1.0 - f)
+        }
+    }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { khaos.Native } { run(std.os.args()) }
+}
+
+fn run(args: Vec<str>) -> u8 needs { khaos.Native, std.sys.Stdio } {
+    let shot = if args.len() > 1 && args[0] == "--shot" { args[1] } else { "" }
+    if !khaos.open("Khaos: a valley", 1600, 900, shot != "") { return 1 }
+    defer khaos.Native.close()
+
+    let step = SIZE / (SAMPLES - 1).to_f32()
+    let land = Land { heights: [] }
+    for j in 0..SAMPLES { for i in 0..SAMPLES { land.heights.push(shape(i.to_f32() * step, j.to_f32() * step)) } }
+    if !land.send() || !send_textures() { return 1 }
+    let ink = match khaos.Ink.load("Bahnschrift") { .Some(k) => k, .None => return 1 }
+
+    let (wood, green) = tree()
+    let grid = khaos.grid_mesh(CELLS)
+    let water = khaos.sea_mesh()
+    let meshes: Vec<u32> = []
+    for g in [wood, green, grid, water] {
+        let id = khaos.Native.mesh(g.verts, g.indices)
+        if id < 0 { return 1 }
+        meshes.push(id.to_u32())
+    }
+
+    let trees: Vec<khaos.Instance> = []
+    let r = std.rand.seeded(1)
+    for _ in 0..3000u32 {
+        let (x, z) = (r.range_f32(4.0, SIZE - 4.0), r.range_f32(4.0, SIZE - 4.0))
+        let h = land.height(x, z)
+        if h < 3.0 || r.unit_f32() > wooded(x, z) * 0.8 + 0.01 { continue }
+        trees.push(khaos.Instance.new(math.Vec3.new(x, h, z), r.unit_f32(), r.range_f32(0.8, 1.6), r.unit_f32()))
+    }
+
+    if shot == "" {
+        let sound = khaos.Native.sound(wind())
+        if sound >= 0 { khaos.Native.ambient(0, sound.to_u32(), 0.5, 1.0) }
+    }
+
+    let cam = khaos.Camera { pos: math.Vec3.new(172.0, 0.0, 300.0), yaw: 4.05, pitch: 0.0 }
+    cam.pos.y = land.height(cam.pos.x, cam.pos.z) + 1.7
+    let stage = khaos.Stage { map_size: SIZE, map_samples: SAMPLES }
+    let input = khaos.Input {}
+    let speed: f32 = 0.0
+    let start = std.perf.now_ns()
+    let last = start
+    khaos.Native.grab(true)
+    while khaos.Native.pump(mut input) != 0 && !input.held(.Escape) {
+        let now = std.perf.now_ns()
+        let dt = std.num.min((now - last).to_f32() / 1.0e9, 0.05)
+        last = now
+
+        cam.look(input.mouse_dx, input.mouse_dy)
+        let ahead = math.Vec3.new(-cam.yaw.sin(), 0.0, -cam.yaw.cos())
+        let go = math.Vec3.ZERO
+        if input.held(.W) { go = go.add(ahead) }
+        if input.held(.S) { go = go.sub(ahead) }
+        if input.held(.D) { go = go.add(cam.right()) }
+        if input.held(.A) { go = go.sub(cam.right()) }
+        let pace: f32 = if input.held(.Shift) { 7.0 } else { 3.0 }
+        cam.pos = cam.pos.add(go.normalize_or_zero().scale(pace * dt))
+        cam.pos.x = std.num.clamp(cam.pos.x, 2.0, SIZE - 2.0)
+        cam.pos.z = std.num.clamp(cam.pos.z, 2.0, SIZE - 2.0)
+        let floor = std.num.max(land.height(cam.pos.x, cam.pos.z), -0.8) + 1.7
+        speed -= 12.0 * dt
+        cam.pos.y += speed * dt
+        if cam.pos.y <= floor {
+            cam.pos.y = floor
+            speed = if input.held(.Space) { 4.5 } else { 0.0 }
+        }
+
+        let time = if shot != "" { 4.0f32 } else { ((now - start) / 1000000).to_f32() / 1000.0 }
+        let sky = khaos.Weather { sun: math.Vec3.new(-0.62, 0.42, -0.35).normalize_or_zero(), fog: 0.0009, time, exposure: 1.1 }
+        stage.begin(cam, sky, input)
+        stage.place(.Solid, meshes[0], trees, 14.0)
+        stage.place(.Leaf, meshes[1], trees, 14.0)
+        let patch = SIZE / PATCHES.to_f32()
+        for j in 0..PATCHES { for i in 0..PATCHES { stage.land(meshes[2], CELLS, i.to_f32() * patch, j.to_f32() * patch, patch) } }
+        stage.sea(meshes[3], cam)
+        stage.sky()
+
+        ink.clear(input.width, input.height)
+        ink.panel(24.0, 24.0, 350.0, 74.0, 0.15, 0.6)
+        ink.text(40.0, 32.0, 26.0, "A valley", 1.0, 1.0)
+        ink.text(40.0, 64.0, 18.0, "${trees.len()} trees. WASD to walk, Esc to leave", 0.8, 0.9)
+        if !stage.finish(ink.draws, shot) { return 1 }
+        if shot != "" { break }
+    }
+    0
+}

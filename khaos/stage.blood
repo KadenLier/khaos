@@ -1,0 +1,88 @@
+/// The easy way to draw a frame: say what is there once, and it goes in the picture and in the shadow maps.
+namespace khaos
+
+/// `begin`, then `place`, `land`, `sea` and `sky`, then `finish`. Keep one and use it every frame.
+pub struct Stage {
+    /// The terrain's size in metres and its samples per side, as given to `Native.map`.
+    pub map_size: f32 = 1.0
+    pub map_samples: u32 = 1
+    /// Three rows of four numbers for each bone of what `Pipe.Body` draws, relative to the camera. `begin` empties it.
+    pub bones: Vec<f32> = []
+    pub copies: Vec<Instance> = []
+    eyes: Vec<Eye> = []
+    draws: Vec<Draw> = []
+    frame: Vec<f32> = []
+}
+
+/// Starts a new, empty frame seen by `cam`.
+pub fn Stage.begin(mut s: Stage, cam: Camera, sky: Weather, i: Input) {
+    s.eyes.clear()
+    s.draws.clear()
+    s.copies.clear()
+    s.bones.clear()
+    for v in 0..SHADOW_VIEWS { s.eyes.push(cam.shadow_eye(sky.sun, v)) }
+    s.eyes.push(cam.eye(i.aspect()))
+    s.frame = cam.constants(i.aspect(), sky, s.map_size, s.map_samples)
+}
+
+/// Adds a draw as it is, for pipes of your own.
+pub fn Stage.add(mut s: Stage, d: Draw) { s.draws.push(d) }
+
+/// The pipe that casts the shadow of what `p` draws.
+fn shadow_of(p: Pipe) -> Option<Pipe> {
+    match p {
+        .Land => .Some(.ShadowLand)
+        .Solid => .Some(.ShadowSolid)
+        .Leaf => .Some(.ShadowLeaf)
+        .Card => .Some(.ShadowCard)
+        .Body => .Some(.ShadowBody)
+        .Gear => .Some(.ShadowGear)
+        _ => .None
+    }
+}
+
+/// Draws a copy of `mesh` at every place in `where`, with `.Solid`, `.Leaf`, `.Card` or `.Gear`.
+/// `radius` is how far the mesh reaches from its middle; copies that can't be seen are left out.
+pub fn Stage.place(mut s: Stage, p: Pipe, mesh: u32, where: [Instance], radius: f32, shadow: bool = true) {
+    for v in 0..=MAIN {
+        let pipe = if v == MAIN { p } else {
+            if !shadow { continue }
+            match shadow_of(p) { .Some(q) => q, .None => continue }
+        }
+        let first = s.copies.len()
+        let eye = s.eyes[v.to_u64()]
+        for w in where { if eye.sees(math.Vec3.new(w.x, w.y, w.z), radius) { s.copies.push(w) } }
+        let count = s.copies.len() - first
+        if count > 0 { s.draws.push(Draw { view: v, pipe: pipe.code(), mesh, first: first.to_u32(), count: count.to_u32() }) }
+    }
+}
+
+/// Draws a square of terrain. `mesh` is `grid_mesh(cells)`, and the map lifts it.
+pub fn Stage.land(mut s: Stage, mesh: u32, cells: u32, x: f32, z: f32, size: f32) {
+    for v in 0..=MAIN {
+        let pipe: Pipe = if v == MAIN { .Land } else { .ShadowLand }
+        s.draws.push(Draw { view: v, pipe: pipe.code(), mesh, x, y: z, z: size, grid: cells.to_f32() })
+    }
+}
+
+/// Draws water from here to the horizon at height 0. `mesh` is `sea_mesh()`.
+pub fn Stage.sea(mut s: Stage, mesh: u32, cam: Camera) {
+    s.draws.push(Draw { view: MAIN, pipe: Pipe.Water.code(), mesh, y: -cam.pos.y })
+}
+
+/// Draws the sky wherever nothing else is. Call it last.
+pub fn Stage.sky(mut s: Stage) { s.draws.push(Draw { view: MAIN, pipe: Pipe.Sky.code(), mesh: 0 }) }
+
+/// The draws in the order that `Native.render` wants: by view, and otherwise as they were added.
+pub fn Stage.sorted(s: Stage, flat: [Draw]) -> Vec<Draw> {
+    let out: Vec<Draw> = []
+    for v in 0..=MAIN { for d in s.draws { if d.view == v { out.push(d) } } }
+    for d in flat { out.push(d) }
+    out
+}
+
+/// Shows the frame, with `ink` on top. A `shot` path also saves it as a BMP. Says whether that worked.
+pub fn Stage.finish(mut s: Stage, ink: [Draw] = [], shot: str = "", vsync: bool = true) -> bool needs { Native } {
+    s.frame.append_copy(s.bones)
+    Native.render(s.frame, s.sorted(ink), s.copies, vsync, std.bytes.of_str(shot)) == 0
+}

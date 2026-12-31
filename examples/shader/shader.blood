@@ -1,0 +1,63 @@
+/// A game with a shader of its own: glowing lines that move over a tower. Esc leaves.
+/// `--shot FILE.bmp` saves one picture without showing a window.
+namespace shader
+
+/// HLSL. Including "khaos.hlsl" gives it the engine's camera, light, shadows and fog.
+/// `SKY_HIGH` and the other settings go before the include.
+const LOOK: str = "
+#define SKY_LOW float3(0.10, 0.09, 0.14)
+#define SKY_HIGH float3(0.015, 0.015, 0.04)
+#define HAZE_COLOUR float3(0.10, 0.09, 0.14)
+#define SUN_COLOUR float3(0.35, 0.40, 0.65)
+#include \"khaos.hlsl\"
+
+float4 glow_ps(ModelV i) : SV_Target {
+    float3 n = normalize(i.n), world = i.rel + cam.xyz;
+    float3 c = light(i.col, n, i.rel, sunlight(i.rel, n, i.far_sun), 0);
+    float wave = abs(frac(world.y * 0.8 - sun.w * 0.4) - 0.5);      // sun.w is the time in seconds
+    c += float3(1.6, 0.45, 0.10) * smoothstep(0.06, 0.0, wave);
+    return grade(c);
+}
+"
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { khaos.Native } { run(std.os.args()) }
+}
+
+fn run(args: Vec<str>) -> u8 needs { khaos.Native } {
+    let shot = if args.len() > 1 && args[0] == "--shot" { args[1] } else { "" }
+    if !khaos.open("Khaos: a shader", 1280, 720, shot != "") { return 1 }
+    defer khaos.Native.close()
+    if khaos.Native.shader(std.bytes.of_str(LOOK)) != 0 { return 1 }
+    // `model_vs` is the engine's: it puts each copy in its place.
+    let glow = match khaos.add_pipe("model_vs", "glow_ps", khaos.Look { placed: true }) { .Some(n) => n, .None => return 1 }
+
+    let g = khaos.Geometry {}
+    for k in 0..9u32 {
+        let wide = 4.0 - k.to_f32() * 0.35
+        g.block(math.Vec3.new(0.0, k.to_f32() * 1.1, 0.0), math.Vec3.new(wide, 1.0, wide), k.to_f32() * 0.17, khaos.Paint { color: math.Vec3.new(0.10, 0.10, 0.12) })
+    }
+    g.block(math.Vec3.new(0.0, -0.2, 0.0), math.Vec3.new(60.0, 0.2, 60.0), 0.0, khaos.Paint { color: math.Vec3.new(0.05, 0.05, 0.06) })
+    let tower = khaos.Native.mesh(g.verts, g.indices)
+    if tower < 0 { return 1 }
+
+    let stage = khaos.Stage {}
+    let input = khaos.Input {}
+    let start = std.perf.now_ns()
+    while khaos.Native.pump(mut input) != 0 && !input.held(.Escape) {
+        let time = if shot != "" { 1.0f32 } else { ((std.perf.now_ns() - start) / 1000000).to_f32() / 1000.0 }
+        let turn = time * 0.2
+        let cam = khaos.Camera { pos: math.Vec3.new(turn.sin() * 17.0, 4.0, turn.cos() * 17.0), yaw: turn, pitch: 0.03 }
+        let sky = khaos.Weather { sun: math.Vec3.new(-0.5, 0.6, 0.6).normalize_or_zero(), fog: 0.0008, time }
+        stage.begin(cam, sky, input)
+        // The shadow comes from the engine's own pipe, and the picture from ours.
+        let first = stage.copies.len().to_u32()
+        stage.copies.push(khaos.Instance.new(math.Vec3.ZERO, 0.0, 1.0, 0.5))
+        for v in 0..khaos.MAIN { stage.add(khaos.Draw { view: v, pipe: khaos.Pipe.ShadowSolid.code(), mesh: tower.to_u32(), first }) }
+        stage.add(khaos.Draw { view: khaos.MAIN, pipe: glow, mesh: tower.to_u32(), first })
+        stage.sky()
+        if !stage.finish([], shot) { return 1 }
+        if shot != "" { break }
+    }
+    0
+}

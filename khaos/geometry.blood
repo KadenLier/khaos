@@ -1,0 +1,163 @@
+/// Building meshes on the CPU. +Y is up, front faces are counter-clockwise.
+namespace khaos
+
+/// `layer` picks a texture and `sway` is how far the wind moves the vertex, from 0 to 1.
+@derive(Copy)
+pub struct Paint { pub color: math.Vec3, pub layer: u32 = 0, pub sway: f32 = 0.0 }
+
+pub struct Geometry { pub verts: Vec<Vertex> = [], pub indices: Vec<u32> = [] }
+
+fn unorm(x: f32, top: f32) -> u32 { (std.num.clamp(x, 0.0, 1.0) * top + 0.5).to_u32() }
+
+fn snorm(x: f32) -> u32 { (std.num.clamp(x, -1.0, 1.0) * 127.0).round().to_i32().to_u32() & 255 }
+
+pub fn Geometry.vertex(mut g: Geometry, p: math.Vec3, n: math.Vec3, u: f32, v: f32, paint: Paint) -> u32 {
+    let id = g.verts.len().to_u32()
+    let c = paint.color
+    g.verts.push(Vertex {
+        px: p.x, py: p.y, pz: p.z
+        normal: snorm(n.x) | (snorm(n.y) << 8) | (snorm(n.z) << 16) | (snorm(paint.sway) << 24)
+        color: unorm(c.x.sqrt(), 255.0) | (unorm(c.y.sqrt(), 255.0) << 8) | (unorm(c.z.sqrt(), 255.0) << 16) | (paint.layer << 24)
+        uv: unorm(u / 16.0, 65535.0) | (unorm(v / 16.0, 65535.0) << 16)
+    })
+    id
+}
+
+pub fn Geometry.triangle(mut g: Geometry, a: u32, b: u32, c: u32) {
+    g.indices.push(a)
+    g.indices.push(b)
+    g.indices.push(c)
+}
+
+/// A flat triangle that computes its own normal.
+pub fn Geometry.face(mut g: Geometry, a: math.Vec3, b: math.Vec3, c: math.Vec3, paint: Paint) {
+    let n = b.sub(a).cross(c.sub(a)).normalize_or_zero()
+    let i = g.vertex(a, n, 0.0, 1.0, paint)
+    let j = g.vertex(b, n, 1.0, 1.0, paint)
+    let k = g.vertex(c, n, 0.5, 0.0, paint)
+    g.triangle(i, j, k)
+}
+
+pub fn Geometry.quad(mut g: Geometry, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3, paint: Paint) {
+    let n = b.sub(a).cross(c.sub(a)).normalize_or_zero()
+    let w = b.sub(a).length() * 0.5
+    let h = d.sub(a).length() * 0.5
+    let i = g.vertex(a, n, 0.0, h, paint)
+    let j = g.vertex(b, n, w, h, paint)
+    let k = g.vertex(c, n, w, 0.0, paint)
+    let l = g.vertex(d, n, 0.0, 0.0, paint)
+    g.triangle(i, j, k)
+    g.triangle(i, k, l)
+}
+
+/// A box standing on `base` and turned by `yaw`. `size` is the full width, height and depth.
+pub fn Geometry.block(mut g: Geometry, base: math.Vec3, size: math.Vec3, yaw: f32, paint: Paint) {
+    let s = yaw.sin()
+    let c = yaw.cos()
+    let x = math.Vec3.new(c, 0.0, -s).scale(size.x * 0.5)
+    let z = math.Vec3.new(s, 0.0, c).scale(size.z * 0.5)
+    let up = math.Vec3.new(0.0, size.y, 0.0)
+    let a = base.sub(x).add(z)
+    let b = base.add(x).add(z)
+    let d = base.add(x).sub(z)
+    let e = base.sub(x).sub(z)
+    g.quad(a, b, b.add(up), a.add(up), paint)
+    g.quad(b, d, d.add(up), b.add(up), paint)
+    g.quad(d, e, e.add(up), d.add(up), paint)
+    g.quad(e, a, a.add(up), e.add(up), paint)
+    g.quad(a.add(up), b.add(up), d.add(up), e.add(up), paint)
+}
+
+/// A pitched roof with its ridge along the width, resting on `base`.
+pub fn Geometry.roof(mut g: Geometry, base: math.Vec3, size: math.Vec3, yaw: f32, paint: Paint) {
+    let s = yaw.sin()
+    let c = yaw.cos()
+    let x = math.Vec3.new(c, 0.0, -s).scale(size.x * 0.5)
+    let z = math.Vec3.new(s, 0.0, c).scale(size.z * 0.5)
+    let top = base.add(math.Vec3.new(0.0, size.y, 0.0))
+    let a = base.sub(x).add(z)
+    let b = base.add(x).add(z)
+    let d = base.add(x).sub(z)
+    let e = base.sub(x).sub(z)
+    let l = top.sub(x)
+    let r = top.add(x)
+    g.quad(a, b, r, l, paint)
+    g.quad(d, e, l, r, paint)
+    g.face(b, d, r, paint)
+    g.face(e, a, l, paint)
+}
+
+/// Two unit vectors at right angles to `d` and to each other.
+pub fn around(d: math.Vec3) -> (math.Vec3, math.Vec3) {
+    let guide = if d.y.abs() < 0.9 { math.Vec3.Y } else { math.Vec3.X }
+    let a = guide.cross(d).normalize_or_zero()
+    (a, d.cross(a))
+}
+
+/// A tapered round limb from `a` to `b`, with bark running along it.
+pub fn Geometry.limb(mut g: Geometry, a: math.Vec3, b: math.Vec3, ra: f32, rb: f32, sides: u32, paint: Paint) {
+    let axis = b.sub(a)
+    let len = axis.length()
+    let (s, t) = around(axis.normalize_or_zero())
+    let first = g.verts.len().to_u32()
+    let wrap = std.num.max((ra * 5.0).round(), 1.0)
+    for i in 0..=sides {
+        let f = i.to_f32() / sides.to_f32()
+        let k = f * std.f32.TAU
+        let out = s.scale(k.cos()).add(t.scale(k.sin()))
+        let _ = g.vertex(a.add(out.scale(ra)), out, f * wrap, len * 0.4, paint)
+        let _ = g.vertex(b.add(out.scale(rb)), out, f * wrap, 0.0, paint)
+    }
+    for i in 0..sides {
+        let k = first + i * 2
+        g.triangle(k, k + 2, k + 3)
+        g.triangle(k, k + 3, k + 1)
+    }
+}
+
+/// A flat grid from 0 to 1 on X and Z with a skirt (y = -1) that hides cracks between patches.
+pub fn grid_mesh(cells: u32) -> Geometry {
+    let g = Geometry {}
+    let paint = Paint { color: math.Vec3.ONE }
+    let row = cells + 3
+    for j in 0..row {
+        for i in 0..row {
+            let edge = i == 0 || j == 0 || i == row - 1 || j == row - 1
+            let x = std.num.clamp(i.to_f32() - 1.0, 0.0, cells.to_f32()) / cells.to_f32()
+            let z = std.num.clamp(j.to_f32() - 1.0, 0.0, cells.to_f32()) / cells.to_f32()
+            let _ = g.vertex(math.Vec3.new(x, if edge { -1.0f32 } else { 0.0 }, z), math.Vec3.Y, x, z, paint)
+        }
+    }
+    for j in 0..row - 1 {
+        for i in 0..row - 1 {
+            let a = j * row + i
+            g.triangle(a, a + row, a + 1)
+            g.triangle(a + 1, a + row, a + row + 1)
+        }
+    }
+    g
+}
+
+/// A sea for `Pipe.Water`: rings round the camera, fine close by and coarse far away.
+pub fn sea_mesh() -> Geometry {
+    let g = Geometry {}
+    let paint = Paint { color: math.Vec3.ONE }
+    let sides: u32 = 128
+    let rings: u32 = 100
+    for k in 0..=rings {
+        let reach = if k == 0 { 0.0f32 } else { 0.6 * 1.1015f32.pow(k.to_f32()) }
+        for i in 0..sides {
+            let a = i.to_f32() / sides.to_f32() * std.f32.TAU
+            let _ = g.vertex(math.Vec3.new(a.cos() * reach, 0.0, a.sin() * reach), math.Vec3.Y, 0.0, 0.0, paint)
+        }
+    }
+    for k in 0..rings {
+        for i in 0..sides {
+            let a = k * sides + i
+            let b = k * sides + (i + 1) % sides
+            g.triangle(a, b, b + sides)
+            g.triangle(a, b + sides, a + sides)
+        }
+    }
+    g
+}

@@ -1,0 +1,275 @@
+/// Khaos: a small, fast game engine for Blood. A window, input, meshes, light, sound and a camera.
+/// Start with `open`, fill a list of `Draw`s each frame, and hand them to `Native.render`.
+namespace khaos
+
+/// What the player did since the last `Native.pump`. Ask with `held`.
+@repr(C) @derive(Copy)
+pub struct Input {
+    keys: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    /// How far the mouse moved, in its own counts. Only while `Native.grab` is on.
+    pub mouse_dx: f32 = 0.0
+    pub mouse_dy: f32 = 0.0
+    /// The window's size in pixels.
+    pub width: u32 = 0
+    pub height: u32 = 0
+    /// Where the pointer is, in pixels from the window's top left.
+    pub mouse_x: f32 = 0.0
+    pub mouse_y: f32 = 0.0
+    /// Notches the mouse wheel turned; above zero is away from the player.
+    pub wheel: f32 = 0.0
+}
+
+/// Keys by where they are on a US keyboard, and mouse buttons.
+@derive(Copy, Eq)
+pub enum Key {
+    MouseLeft, MouseRight, MouseMiddle, MouseBack, MouseForward, Backspace, Tab, Enter, Shift, Ctrl,
+    Alt, Escape, Space, PageUp, PageDown, End, Home, ArrowLeft, ArrowUp, ArrowRight, ArrowDown,
+    Insert, Delete, Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9, A, B, C, D, E, F, G,
+    H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z, F1, F2, F3, F4, F5, F6, F7, F8, F9, F10,
+    F11, F12, Semicolon, Equals, Comma, Minus, Period, Slash, Backquote, BracketLeft, Backslash,
+    BracketRight, Quote
+}
+
+/// The key's number in Windows.
+fn Key.code(k: Key) -> u32 {
+    match k {
+        .MouseLeft => 1
+        .MouseRight => 2
+        .MouseMiddle => 4
+        .MouseBack => 5
+        .MouseForward => 6
+        .Backspace => 8
+        .Tab => 9
+        .Enter => 13
+        .Shift => 16
+        .Ctrl => 17
+        .Alt => 18
+        .Escape => 27
+        .Space => 32
+        .PageUp => 33
+        .PageDown => 34
+        .End => 35
+        .Home => 36
+        .ArrowLeft => 37
+        .ArrowUp => 38
+        .ArrowRight => 39
+        .ArrowDown => 40
+        .Insert => 45
+        .Delete => 46
+        .Num0 => 48
+        .Num1 => 49
+        .Num2 => 50
+        .Num3 => 51
+        .Num4 => 52
+        .Num5 => 53
+        .Num6 => 54
+        .Num7 => 55
+        .Num8 => 56
+        .Num9 => 57
+        .A => 65
+        .B => 66
+        .C => 67
+        .D => 68
+        .E => 69
+        .F => 70
+        .G => 71
+        .H => 72
+        .I => 73
+        .J => 74
+        .K => 75
+        .L => 76
+        .M => 77
+        .N => 78
+        .O => 79
+        .P => 80
+        .Q => 81
+        .R => 82
+        .S => 83
+        .T => 84
+        .U => 85
+        .V => 86
+        .W => 87
+        .X => 88
+        .Y => 89
+        .Z => 90
+        .F1 => 112
+        .F2 => 113
+        .F3 => 114
+        .F4 => 115
+        .F5 => 116
+        .F6 => 117
+        .F7 => 118
+        .F8 => 119
+        .F9 => 120
+        .F10 => 121
+        .F11 => 122
+        .F12 => 123
+        .Semicolon => 186
+        .Equals => 187
+        .Comma => 188
+        .Minus => 189
+        .Period => 190
+        .Slash => 191
+        .Backquote => 192
+        .BracketLeft => 219
+        .Backslash => 220
+        .BracketRight => 221
+        .Quote => 222
+    }
+}
+
+/// Whether a key is down, or was tapped since the last `Native.pump`.
+pub fn Input.held(i: Input, k: Key) -> bool {
+    let c = k.code()
+    i.keys[(c / 32).to_u64()] & (1u32 << (c % 32)) != 0
+}
+
+/// The same input with one more key down. For tests and recorded play.
+pub fn Input.with(i: Input, k: Key) -> Input {
+    let c = k.code()
+    let out = i
+    out.keys[(c / 32).to_u64()] = i.keys[(c / 32).to_u64()] | (1u32 << (c % 32))
+    out
+}
+
+/// How wide the window is for its height.
+pub fn Input.aspect(i: Input) -> f32 { std.num.max(i.width, 1).to_f32() / std.num.max(i.height, 1).to_f32() }
+
+/// How a draw is shaded. The order matches `PIPES` in `native/native_win.c`. `add_pipe` makes more.
+///
+/// - `Land`, `Water`, `Sky`: terrain lifted by the map, a sea and the sky.
+/// - `Solid`, `Leaf`, `Card`: placed models; leaves let light through and cards always face the camera.
+/// - `Body`: a mesh whose points each follow two bones.
+/// - `Gear`: a detailed model with its own pictures, metal and roughness.
+/// - `Ink`: what `Ink` draws.
+/// - `Shadow...`: the same shapes, for the shadow maps.
+@derive(Copy, Eq)
+pub enum Pipe { Land, Solid, Leaf, Card, Water, Sky, ShadowLand, ShadowSolid, ShadowLeaf, ShadowCard, Body, ShadowBody, Ink, Gear, ShadowGear }
+
+pub fn Pipe.code(p: Pipe) -> u32 {
+    match p {
+        .Land => 0
+        .Solid => 1
+        .Leaf => 2
+        .Card => 3
+        .Water => 4
+        .Sky => 5
+        .ShadowLand => 6
+        .ShadowSolid => 7
+        .ShadowLeaf => 8
+        .ShadowCard => 9
+        .Body => 10
+        .ShadowBody => 11
+        .Ink => 12
+        .Gear => 13
+        .ShadowGear => 14
+    }
+}
+
+/// A packed vertex, 24 bytes. Build these with `Geometry`.
+@repr(C) @derive(Copy)
+pub struct Vertex { pub px: f32, pub py: f32, pub pz: f32, pub normal: u32, pub color: u32, pub uv: u32 }
+
+/// One placed copy of a model, 16 bytes: a world position, and yaw, scale and tint in `key`.
+@repr(C) @derive(Copy)
+pub struct Instance { pub x: f32, pub y: f32, pub z: f32, pub key: u32 }
+
+/// `yaw` is in turns, `scale` is below 4, and `tint` runs from 0 (cool) to 1 (warm).
+pub fn Instance.new(p: math.Vec3, yaw: f32, scale: f32, tint: f32) -> Instance {
+    let y = (yaw * 1024.0).to_u32() & 1023
+    let s = std.num.min((scale * 1024.0).to_u32(), 4095)
+    let t = std.num.min((tint * 1023.0).to_u32(), 1023)
+    Instance { x: p.x, y: p.y, z: p.z, key: y | (s << 10) | (t << 22) }
+}
+
+/// One draw call. `view` is 0 to 2 for the shadow maps and 3 for the camera. What `x y z w grid`
+/// mean depends on the pipe; see `khaos.hlsl`.
+@repr(C) @derive(Copy)
+pub struct Draw {
+    pub view: u32, pub pipe: u32, pub mesh: u32, pub first: u32 = 0, pub count: u32 = 1
+    pub x: f32 = 0.0, pub y: f32 = 0.0, pub z: f32 = 0.0, pub w: f32 = 0.0, pub grid: f32 = 0.0
+}
+
+/// The C side, in `native/native_win.c`. What returns `i32` gives a number below zero when it fails.
+pub extern service Native {
+    /// The window and the graphics card. Without `visible` it only draws to files. See also `open`.
+    fn open(title: [u8], w: u32, h: u32, visible: bool) -> i32 = "eng_open"
+    /// Reads the keyboard and mouse. Call it once a frame; 0 means that the window was closed.
+    fn pump(mut input: Input) -> i32 = "eng_pump"
+    /// Sends a mesh to the graphics card and returns its number.
+    fn mesh(verts: [Vertex], indices: [u32]) -> i32 = "eng_mesh"
+    /// Terrain, `size` points a side. `land` has four numbers for each: the height in metres, the normal's x and
+    /// z, and one for the game. `mask` has four bytes: how much is under trees, path and sand, and one for the game.
+    fn map(land: [f32], mask: [u32], size: u32) -> i32 = "eng_map"
+    /// Square textures of one size, from `pack`, one after the other. A `Paint` picks one by number.
+    fn textures(pixels: [u32], size: u32, layers: u32) -> i32 = "eng_textures"
+    /// Pictures for detailed models, `size` pixels square; see `eng_skins` for how they are packed.
+    fn skins(colour: [u8], detail: [u8], size: u32, layers: u32) -> i32 = "eng_skins"
+    /// Fills one of two texture arrays for the game's own shaders. `kind` is 0 for plain, 1 BC3, 2 BC5, 3 BC7.
+    fn extra(slot: u32, kind: u32, pixels: [u8], size: u32, layers: u32) -> i32 = "eng_extra"
+    /// The game's own shaders; see `docs/SHADERS.md`. Call it before anything is drawn.
+    fn shader(hlsl: [u8]) -> i32 = "eng_shader"
+    /// See `add_pipe` and `reshade`.
+    fn pipe(at: u32, vs: [u8], ps: [u8], flags: u32) -> i32 = "eng_pipe"
+    /// See `Ink.load`.
+    fn font(name: [u8], mut widths: [f32]) -> i32 = "eng_font"
+    /// Whether the mouse steers the view (hidden and kept in the window) or is a normal pointer.
+    fn grab(on: bool) = "eng_grab"
+    fn fullscreen(on: bool) = "eng_fullscreen"
+    /// Draws one frame. `frame` comes from `Camera.constants`, then three rows of four numbers for each bone.
+    /// `draws` go by view: the shadow maps first. A `shot` path also saves the frame as a BMP.
+    fn render(frame: [f32], draws: [Draw], instances: [Instance], vsync: bool, shot: [u8]) -> i32 = "eng_render"
+    /// Keeps a sound at 48000 samples a second and returns its number, or -1. `play` starts it.
+    fn sound(samples: [f32]) -> i32 = "eng_sound"
+    fn play(sound: u32, volume: f32, pitch: f32) = "eng_play"
+    /// `balance` runs from -1 for left to 1 for right, and `open` from 0 for muffled to 1 for clear.
+    fn hear(sound: u32, volume: f32, pitch: f32, balance: f32, open: f32) = "eng_hear"
+    /// Keeps a sound going round and round in one of eight slots. Call it again to change how loud it is.
+    fn ambient(slot: u32, sound: u32, volume: f32, open: f32) = "eng_loop"
+    /// How long the graphics card took over a recent frame.
+    fn gpu_ms() -> f32 = "eng_gpu_ms"
+    /// Prepares every way of drawing now, so that nothing stutters the first time it is seen.
+    fn warm() -> i32 = "eng_warm"
+    fn card(mut name: [u8]) -> i32 = "eng_card"
+    fn close() = "eng_close"
+}
+
+/// Opens a window, and says whether that worked. A `hidden` one still draws, for tests and pictures.
+pub fn open(title: str, width: u32, height: u32, hidden: bool = false) -> bool needs { Native } {
+    Native.open(std.bytes.of_str(title), width, height, !hidden) == 0
+}
+
+/// The graphics card in use.
+pub fn card() -> str needs { Native } {
+    let name: Vec<u8> = Vec.filled(128, 0)
+    let n = Native.card(mut name)
+    std.text.from_utf8_lossy(name[0..n.to_u64()])
+}
+
+/// The camera's `view` in a `Draw`. The ones below it are the shadow maps.
+pub const MAIN: u32 = SHADOW_VIEWS
+
+/// How a pipe treats what it draws.
+@derive(Copy)
+pub struct Look {
+    /// Many copies of one mesh, each placed by an `Instance`.
+    pub placed: bool = false
+    /// Has holes, from the pixel shader's alpha. Both sides are drawn.
+    pub cut: bool = false
+    /// Only for the shadow maps.
+    pub shadow: bool = false
+}
+
+fn Look.flags(l: Look) -> u32 { 1 + (if l.placed { 2u32 } else { 0 }) + (if l.cut { 4u32 } else { 0 }) + (if l.shadow { 8u32 } else { 0 }) }
+
+/// Adds a pipe from two functions in the game's shader, and returns the number to put in a `Draw`.
+/// An empty `ps` only draws depth, which is enough for shadows without holes.
+pub fn add_pipe(vs: str, ps: str, look: Look = Look {}) -> Option<u32> needs { Native } {
+    let n = Native.pipe(4294967295, std.bytes.of_str(vs), std.bytes.of_str(ps), look.flags())
+    if n < 0 { .None } else { .Some(n.to_u32()) }
+}
+
+/// Draws one of the engine's own pipes with the game's shader functions from now on.
+pub fn reshade(p: Pipe, vs: str, ps: str, look: Look = Look {}) -> bool needs { Native } {
+    Native.pipe(p.code(), std.bytes.of_str(vs), std.bytes.of_str(ps), look.flags()) >= 0
+}

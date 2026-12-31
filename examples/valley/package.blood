@@ -1,0 +1,9 @@
+Package {
+    name: "valley"
+    entry: "valley.main"
+    deps: [
+        Dep { name: "khaos", allow_ffi: true },
+        Dep { name: "math", source: .Blood, caps: [] },
+        Dep { name: "noise", source: .Blood, caps: [] },
+    ]
+}
