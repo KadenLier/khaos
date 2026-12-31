@@ -1,0 +1,74 @@
+/// Two texture-array layers per scanned material. No file system, codec or OS dependency.
+namespace khaos
+
+/// Fixed-layout input: sRGB RGB8, DirectX XYZ8 normals, linear perceptual roughness R8,
+/// each plane row-major with the same square extent. On invalid dimensions return no layers.
+/// Output order for Native.textures: RGB + roughness, then tangent normal XYZ + unused A.
+/// The encoded colour follows tex() (square root of linear), not display gamma.
+pub fn scan_layers(data: [u8], side: u32) -> Vec<u32> {
+    if side == 0 || side > 16384 || (side & (side - 1)) != 0 { return [] }
+    let area = side.to_u64() * side.to_u64()
+    if data.len() != area * 7 { return [] }
+    let table: Vec<f32> = []
+    for j in 0..256u32 {
+        let v = j.to_f32() / 255.0
+        table.push(if v < 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).pow(2.4) })
+    }
+    let rgb: Vec<math.Vec4> = []
+    let dirs: Vec<math.Vec3> = []
+    for j in 0..area {
+        let c = j * 3
+        let k = c + area * 3
+        let r = data[area * 6 + j].to_f32() / 255.0
+        rgb.push(math.Vec4.new(table[data[c].to_u64()], table[data[c+1].to_u64()], table[data[c+2].to_u64()], r*r))
+        let n = math.Vec3.new(data[k].to_f32()-127.5, data[k+1].to_f32()-127.5, std.num.max(0.5, data[k+2].to_f32()-127.5))
+        dirs.push(n.scale(1.0 / n.length()))
+    }
+    let out: Vec<u32> = []
+    let slopes: Vec<u32> = []
+    let size = side.to_u64()
+    loop {
+        for j in 0..(size*size) {
+            let c = rgb[j]
+            let len = dirs[j].length()
+            let n = dirs[j].scale(1.0 / len)
+            // Do not renormalise before reduction: length lost to cancellation measures
+            // the subpixel slope variation. Account for it once at each output level.
+            let variance = std.num.max(0.0, 1.0 - len) * 0.7
+            out.push(unorm(c.x.sqrt(),255.0) | (unorm(c.y.sqrt(),255.0)<<8) | (unorm(c.z.sqrt(),255.0)<<16) | (unorm((c.w + variance).sqrt(),255.0)<<24))
+            slopes.push(unorm(n.x * 0.5 + 0.5,255.0) | (unorm(n.y * 0.5 + 0.5,255.0)<<8) | (unorm(n.z * 0.5 + 0.5,255.0)<<16) | 0xff000000)
+        }
+        if size == 1 { break }
+        let half = size / 2
+        for y in 0..half {
+            for x in 0..half {
+                let i = (y * size + x) * 2
+                let j = y * half + x
+                let sum = rgb[i].add(rgb[i+1]).add(rgb[i+size]).add(rgb[i+size+1])
+                let normal = dirs[i].add(dirs[i+1]).add(dirs[i+size]).add(dirs[i+size+1])
+                rgb[j] = sum.scale(0.25)
+                dirs[j] = normal.scale(0.25)
+            }
+        }
+        size = half
+    }
+    out.append_copy(slopes)
+    out
+}
+
+/// One square environment face. Each channel stores sqrt(radiance / 4) in RGB8.
+/// Filter decoded linear values; the shader restores the shared exposure of four.
+pub fn probe_layer(data: [u8], side: u32) -> Vec<u32> {
+    if side == 0 || side > 16384 || (side & (side - 1)) != 0 { return [] }
+    let area = side.to_u64() * side.to_u64()
+    if data.len() != area * 3 { return [] }
+    let c = Canvas.new(side, math.Vec3.ZERO, 1.0, false)
+    for j in 0..area {
+        let i = j * 3
+        let r = data[i].to_f32() / 255.0
+        let g = data[i+1].to_f32() / 255.0
+        let b = data[i+2].to_f32() / 255.0
+        c.px[j] = math.Vec4.new(r*r, g*g, b*b, 1.0)
+    }
+    pack(mips(move c))
+}
