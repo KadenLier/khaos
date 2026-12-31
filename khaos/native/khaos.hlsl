@@ -85,6 +85,10 @@ float gap(float2 w) {
     return lerp(1 - 0.70 * CLOUD_COVER, 1, smoothstep(0.38, 0.57, n));
 }
 float4 grade(float3 c, float a = 1) {
+#ifdef KHAOS_BAKE_PROBE
+    // Capture illumination BEFORE the display curve. Radiance 0..4 stored as sqrt(L/4).
+    return float4(sqrt(saturate(c * 0.25)), a);
+#else
     c *= 0.74 * map.z;
     float l = dot(c, float3(0.21, 0.72, 0.07));
     float top = max(c.r, max(c.g, c.b)), vivid = (top - min(c.r, min(c.g, c.b))) / max(top, 1e-4);
@@ -92,6 +96,7 @@ float4 grade(float3 c, float a = 1) {
     c *= lerp(float3(0.94, 1.00, 1.05), float3(1.03, 1.00, 0.94), saturate(l * 1.6)); // cool shade, faintly warm light
     c = c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14);               // filmic curve
     return float4(pow(saturate(c), 1 / 2.2) * 0.89 + 0.035, a);               // softer blacks and whites
+#endif
 }
 
 float lit(float3 p, uint i) {
@@ -161,6 +166,89 @@ float3 bump(float3 n, float3 p, float h) {
     float3 g = sign(det) * (ddx(h) * a + ddy(h) * b);
     return normalize(abs(det) * n - g + n * 1e-9);
 }
+// Optional material path. scan_layers supplies two adjacent slices; coordinates
+// are in material space, so moving geometry can keep the weave in its rest pose.
+struct KScan { float3 colour; float roughness; float3 slope; };
+KScan readScan(float layer, float2 uv) {
+    float4 a = t_tex.Sample(s_wrap, float3(uv, layer));
+    float3 b = t_tex.Sample(s_wrap, float3(uv, layer + 1)).xyz * 2 - 1;
+    KScan m;
+    m.colour = a.rgb * a.rgb;
+    m.roughness = a.a;
+    m.slope = normalize(float3(b.xy, max(b.z, .004)));
+    return m;
+}
+// Cotangent frame from the deformed surface. Y follows increasing V (DirectX).
+float3 scanNormal(float3 n, float3 rel, float2 uv, float3 slope, float strength) {
+    float3 dx = ddx(rel), dy = ddy(rel);
+    float2 u = ddx(uv), v = ddy(uv);
+    float3 a = cross(dy,n), b = cross(n,dx);
+    float3 T = a*u.x + b*v.x, B = a*u.y + b*v.y;
+    float inv = rsqrt(max(1e-30, max(dot(T,T),dot(B,B))));
+    return normalize(n * max(slope.z,.25) + (T*slope.x + B*slope.y) * (strength*inv));
+}
+
+// Six square, overscanned faces: -Z, +X, +Z, -X, +Y, -Y. For +/-Y look
+// straight up/down with yaw 0. Half-FOV tangent = 1.125. Capture without
+// display grading by defining KHAOS_BAKE_PROBE; pack via probe_layer.
+float3 probeRadiance(float face, float2 uv, float lod) {
+    float3 c = t_tex.SampleLevel(s_wrap, float3(uv,face), lod).rgb;
+    return 4*c*c;
+}
+float3 probeReflection(float first, float3 d, float rough) {
+    float3 a = abs(d);
+    float2 uv;
+    float face;
+    if (a.z >= max(a.x,a.y)) {
+        face = d.z < 0 ? 0 : 2;
+        uv = float2(d.z < 0 ? d.x : -d.x, -d.y) / max(a.z,1e-6);
+    } else if (a.x >= a.y) {
+        face = d.x > 0 ? 1 : 3;
+        uv = float2(d.x > 0 ? d.z : -d.z, -d.y) / a.x;
+    } else {
+        face = d.y > 0 ? 4 : 5;
+        uv = float2(d.x, d.y > 0 ? -d.z : d.z) / a.y;
+    }
+    uint w, h, count;
+    t_tex.GetDimensions(w,h,count);
+    // Stay inside the gutter even when bilinear filtering the next mip.
+    float lod = max(0,log2(max(1.0, w*min(.03125, .28*rough*rough))));
+    return probeRadiance(first+face, .5+uv*(.5/1.125), lod);
+}
+// Six-lobe approximation of reflected diffuse light from the probe, not live GI.
+float3 probeDiffuse(float first, float3 n) {
+    float3 w = n*n;
+    return w.x*probeRadiance(first+(n.x > 0 ? 1 : 3), .5, 16) +
+           w.y*probeRadiance(first+(n.y > 0 ? 4 : 5), .5, 16) +
+           w.z*probeRadiance(first+(n.z > 0 ? 2 : 0), .5, 16);
+}
+// Fine local receiver filter. Use geometric normals for bias, not the scan.
+float contactSun(float3 rel, float3 n, float farValue) {
+    float bias = .006 + .009*(1-saturate(dot(n,sun.xyz)));
+    float3 p = mul(shadow[0],float4(rel+n*bias,1)).xyz;
+    float edge = max(abs(p.x),abs(p.y));
+    float blend = max(smoothstep(.66,.83,edge),smoothstep(4,7,length(rel)));
+    [branch] if (blend >= 1) return sunlight(rel,n,farValue);
+    float2 uv = p.xy*float2(.5,-.5)+.5;
+    float direct = t_shadow.SampleCmpLevelZero(s_shadow,float3(uv,0),p.z) * gap(rel.xz+cam.xz);
+    [branch] if (blend > 0) return lerp(direct,sunlight(rel,n,farValue),blend);
+    return direct;
+}
+// Soft grazing return from fibres. Inputs are linear albedo and unit vectors.
+// Set fuzz=0 for a bare dielectric; use a small value for tightly woven cloth.
+float3 fibreLight(float3 base, float3 n, float3 v, float3 l, float visibility,
+                  float3 indirect, float3 reflected, float rough, float fuzz) {
+    float nv = saturate(dot(n,v)), nl = saturate(dot(n,l));
+    float3 h = (v+l)*rsqrt(max(dot(v+l,v+l),1e-6));
+    float nh = saturate(dot(n,h));
+    float power = max(2,2/max(.012,pow(rough,4))-2);
+    float f = .035 + .965*pow(1-nv,5);
+    float3 direct = SUN * visibility * nl;
+    float3 glint = direct*(.035*(power+8)*.125*pow(nh,power));
+    float3 sheen = sqrt(base)*fuzz*pow(1-nv,3)*(indirect + direct*.55);
+    return base*(direct+indirect) + sheen + glint + reflected*f*(1-.87*rough);
+}
+
 // Ground from the four layers and rock on what is steep.
 float4 land_ps(LandV i) : SV_Target {
     float4 l = t_land.Sample(s_map, map_uv(i.w)), m = t_mask.Sample(s_map, map_uv(i.w));
@@ -269,7 +357,8 @@ ModelV model_vs(Model i) {
     p = float3(p.x * c + p.z * s, p.y, p.z * c - p.x * s);
     float3 n = float3(i.n.x * c + i.n.z * s, i.n.y, i.n.z * c - i.n.x * s);
     float gust = sin(sun.w * 1.1 + i.at.x * 0.05 + i.at.z * 0.03) * 0.6 + sin(sun.w * 2.7 + dot(p, 0.9) + i.at.x) * 0.4;
-    p.xz += float2(0.8, 0.6) * gust * saturate(i.n.w) * 0.16;
+    // Negative grid opts out of wind when the packed normal carries other data.
+    if (grid >= 0) p.xz += float2(0.8, 0.6) * gust * saturate(i.n.w) * 0.16;
     return faded(emit(p + i.at - cam.xyz, n, tinted(i.col, i.k), float3(i.uv * 16, i.col.a * 255), 0.55), i.at);
 }
 // Distant trees: one picture of the tree, always turned towards the viewer (or the sun, for shadows).

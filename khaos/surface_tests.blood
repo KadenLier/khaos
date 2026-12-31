@@ -1,0 +1,37 @@
+namespace khaos
+
+test "scan rejects incomplete planes and non-power-of-two sides" {
+    let p: Vec<u8> = [128u8 for i in 0..63]
+    assert scan_layers(p, 3).len() == 0
+    assert scan_layers(p, 4).len() == 0
+    assert scan_layers([], 0).len() == 0
+}
+
+test "base colour filters in linear light; roughness is independent of colour" {
+    let p: Vec<u8> = [0,0,0,255,255,255,0,0,0,255,255,255,
+        128,128,255,128,128,255,128,128,255,128,128,255,0,255,0,255]
+    let a = scan_layers(p, 2)
+    assert a.len() == 10
+    assert a[0] == 0 && a[1] == 0xffffffff
+    assert (a[4] & 255) >= 179 && (a[4] & 255) <= 181
+    assert (a[4] >> 24) >= 179 && (a[4] >> 24) <= 181
+    assert (a[9] & 255) == 128 && ((a[9] >> 8) & 255) == 128
+}
+
+test "unresolved slopes broaden highlights, not the flat texels" {
+    let p: Vec<u8> = [30,30,30,30,30,30,30,30,30,30,30,30,
+        230,128,204,25,128,204,230,128,204,25,128,204,32,32,32,32]
+    let a = scan_layers(p, 2)
+    assert a[0] >> 24 == 32
+    assert a[4] >> 24 > 100
+    assert (a[9] & 255) >= 127 && (a[9] & 255) <= 128
+}
+
+test "probe mips decode exposure before averaging" {
+    let p: Vec<u8> = [255,0,0,0,0,0,255,0,0,0,0,0]
+    let a = probe_layer(p, 2)
+    assert a.len() == 5 && (a[0] & 255) == 255
+    assert (a[4] & 255) >= 179 && (a[4] & 255) <= 181
+    assert (a[4] & 0xffff00) == 0
+    assert probe_layer(p, 1).len() == 0 && probe_layer([], 0).len() == 0
+}
