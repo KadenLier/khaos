@@ -1,0 +1,85 @@
+namespace khaos
+
+test "dining set respects its support planes after rotation" {
+    let g = Geometry {}
+    let k = Interior { base: math.Vec3.new(3.0,2.0,-2.0), yaw: 1.5707963 }
+    k.table(mut g,1.31,0.86)
+    let feet = 0u32
+    let top = 0u32
+    for v in g.verts {
+        assert (v.px-3.0).abs() < 0.431 && (v.pz+2.0).abs() < 0.656
+        assert v.py >= 1.9999 && v.py <= 2.7851
+        if v.py < 2.001 { feet += 1 }
+        if v.py > 2.784 { top += 1 }
+    }
+    assert feet >= 20 && top >= 8
+}
+
+test "household assets append bounded indexed triangles" {
+    let g = Geometry {}
+    let k = Interior { base: math.Vec3.new(0.0,0.0,0.0) }
+    k.chair(mut g)
+    let seat = g.indices.len()
+    k.kettle(mut g)
+    k.cup(mut g)
+    k.clock(mut g)
+    k.journal(mut g)
+    k.bedding(mut g)
+    assert seat > 300 && g.indices.len() > seat + 3000 && g.indices.len() < 45000
+    for index in g.indices { assert index.to_u64() < g.verts.len() }
+    for v in g.verts {
+        assert v.px.abs() < 0.6 && v.pz.abs() < 1.05
+        assert v.py > -0.001 && v.py < 1.0
+    }
+}
+
+test "reclined chair lies on the floor and supports do not sink" {
+    let g = Geometry {}
+    let k = Interior { base: math.Vec3.new(0.0,0.0,0.0), tipped:true }
+    k.chair(mut g)
+    let feet = false
+    for v in g.verts {
+        assert v.py >= -0.0001 && v.py < 0.50
+        if v.py < 0.003 { feet = true }
+    }
+    assert feet
+}
+
+test "bent foliage preserves UV coverage and has real depth" {
+    let g = tuft_mesh()
+    assert g.verts.len()==18 && g.indices.len()==36
+    for i in g.indices { assert i < 18 }
+    let a = g.verts[0]
+    let mid = g.verts[2]
+    let b = g.verts[4]
+    assert (a.pz+b.pz-2.0*mid.pz).abs() > 0.05
+    assert a.py==0.0 && b.py==1.0
+}
+
+test "travel case fits under a low bed; keepsakes fit on a narrow shelf" {
+    let k = Interior { base:math.Vec3.ZERO }
+    let g = Geometry {}
+    k.case_mesh(mut g)
+    for v in g.verts { assert v.py >= 0.0 && v.py < 0.27 && v.px.abs()<0.36 && v.pz.abs()<0.30 }
+    let h = Geometry {}
+    k.portrait(mut h)
+    k.volume(mut h)
+    assert h.indices.len()>300 && g.indices.len()>300
+    for v in h.verts { assert v.py >= 0.0 && v.py <= 0.25 && v.px.abs()<0.12 && v.pz.abs()<0.14 }
+}
+
+test "kettle arch shares a continuous surface through the grip" {
+    let k = Interior { base: math.Vec3.ZERO }
+    let g = Geometry {}
+    k.kettle(mut g)
+    let uses = Vec.filled(g.verts.len(),0u32)
+    for i in g.indices { uses[i.to_u64()] += 1 }
+    let crown = 0u32
+    for i in 0..g.verts.len() {
+        if g.verts[i].py > 0.27 {
+            assert uses[i] == 6
+            crown += 1
+        }
+    }
+    assert crown > 50
+}

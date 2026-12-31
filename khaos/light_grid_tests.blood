@@ -1,0 +1,43 @@
+namespace khaos
+
+test "a continuous partition stops sky spill; an opening admits it" {
+    let g = LightGrid.new(15,11)
+    g.source(2,5,1.0)
+    g.box(7,0,7,10,true,0.0)
+    g.spread(0.9)
+    assert g.light(2,5) == 1.0
+    assert g.light(4,5) > g.light(5,5)
+    assert g.light(10,5) == 0.0
+    let h = LightGrid.new(15,11)
+    h.source(2,5,1.0)
+    h.box(7,0,7,4,true,0.0)
+    h.box(7,6,7,10,true,0.0)
+    h.spread(0.9)
+    assert h.light(10,5) > 0.35
+    assert h.light(7,4) == 0.0
+    assert h.light(3,4) > h.light(4,5)
+}
+
+test "contact darkens locally without becoming a partition or leaking at grid edges" {
+    let g = LightGrid.new(9,3)
+    g.source(0,1,1.0)
+    g.box(3,-1,4,1,false,0.81)
+    g.box(11,0,14,2,true,1.0)
+    g.spread(0.9)
+    assert g.light(7,1) > 0.34 && g.light(7,1) < 0.6
+    assert g.contact(4,1) > g.contact(5,1) && g.contact(5,1) > g.contact(6,1)
+    assert g.light(0,1) == g.light(-1,1)
+    assert g.light(8,1) > 0.0
+}
+
+test "a sealed diagonal and an empty field never create illumination" {
+    let g = LightGrid.new(4,4)
+    g.source(0,0,1.0)
+    g.box(0,1,0,1,true,1.0)
+    g.box(1,0,1,0,true,1.0)
+    g.spread(0.91)
+    assert g.light(1,1) == 0.0
+    let h = LightGrid.new(0,0)
+    h.spread(0.91)
+    assert h.light(0,0) == 0.0
+}

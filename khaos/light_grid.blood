@@ -1,0 +1,79 @@
+/// A build-time, two-channel light field for orthogonal spaces. Seed openings,
+/// stamp footprints, then spread once. Bake the samples into mesh attributes;
+/// there is no frame-time grid or texture binding. Coordinates are cell indices.
+namespace khaos
+
+pub struct LightGrid {
+    w: i32, h: i32
+    sky: Vec<f32>, shade: Vec<f32>, closed: Vec<bool>
+}
+
+/// Empty axes become one cell so clamped edge reads are always defined.
+pub fn LightGrid.new(width: i32, height: i32) -> LightGrid {
+    let w = std.num.max(width,1)
+    let h = std.num.max(height,1)
+    let count = w.to_u64()*h.to_u64()
+    LightGrid { w, h, sky: Vec.filled(count,0.0f32), shade: Vec.filled(count,0.0f32), closed: Vec.filled(count,false) }
+}
+
+fn LightGrid.cell(g: LightGrid, x: i32, z: i32) -> u64 {
+    std.num.clamp(z,0,g.h-1).to_u64()*g.w.to_u64()+std.num.clamp(x,0,g.w-1).to_u64()
+}
+
+/// Light and contact are both linear, in [0,1]. Reads clamp at the edge;
+/// writes outside the domain are ignored rather than smeared onto that edge.
+pub fn LightGrid.light(g: LightGrid, x: i32, z: i32) -> f32 { g.sky[g.cell(x,z)] }
+pub fn LightGrid.contact(g: LightGrid, x: i32, z: i32) -> f32 { g.shade[g.cell(x,z)] }
+
+pub fn LightGrid.source(mut g: LightGrid, x: i32, z: i32, value: f32) {
+    if x < 0 || z < 0 || x >= g.w || z >= g.h { return }
+    let i = g.cell(x,z)
+    if !g.closed[i] { g.sky[i] = std.num.max(g.sky[i],std.num.clamp(value,0.0,1.0)) }
+}
+
+/// Clip an inclusive rectangle. Barriers block skylight, while contact can
+/// be painted on its own under low objects. Overlap is order independent.
+pub fn LightGrid.box(mut g: LightGrid, x0: i32, z0: i32, x1: i32, z1: i32, barrier: bool, shade: f32) {
+    let x = std.num.max(0,x0)
+    let z = std.num.max(0,z0)
+    let right = std.num.min(g.w-1,x1)
+    let end = std.num.min(g.h-1,z1)
+    if x > right || z > end { return }
+    for row in z..=end {
+        for col in x..=right {
+            let i = g.cell(col,row)
+            if barrier { g.closed[i] = true; g.sky[i] = 0.0 }
+            g.shade[i] = std.num.max(g.shade[i],std.num.clamp(shade,0.0,1.0))
+        }
+    }
+}
+
+/// Two opposing sweep pairs approximate shortest-path attenuation, including
+/// a turn through an aperture. Not a visibility solver for arbitrary mazes.
+/// Diagonals cannot slip through a sealed corner. Contact falls off faster.
+pub fn LightGrid.spread(mut g: LightGrid, retention: f32) {
+    let keep = std.num.clamp(retention,0.0,1.0)
+    let diagonal = keep*(0.586+0.414*keep)
+    for step in [1i32,-1,1,-1] {
+        for row in 0..g.h {
+            let z = if step == 1 { row } else { g.h-1-row }
+            for col in 0..g.w {
+                let x = if step == 1 { col } else { g.w-1-col }
+                let i = g.cell(x,z)
+                let left = g.cell(x-step,z)
+                let up = g.cell(x,z-step)
+                let sky = std.num.max(g.sky[left],g.sky[up])*keep
+                let ao = std.num.max(g.shade[left],g.shade[up])*0.44
+                for k in [-1i32,1] {
+                    let tap = g.cell(x+k,z-step)
+                    ao = std.num.max(ao,g.shade[tap]*0.31)
+                    if !g.closed[up] && !g.closed[g.cell(x+k,z)] {
+                        sky = std.num.max(sky,g.sky[tap]*diagonal)
+                    }
+                }
+                if !g.closed[i] { g.sky[i] = std.num.max(g.sky[i],sky) }
+                g.shade[i] = std.num.max(g.shade[i],ao)
+            }
+        }
+    }
+}
