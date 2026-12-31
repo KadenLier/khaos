@@ -156,7 +156,7 @@ A PC without speakers stays quiet, and nothing fails.
 **`Pipe.Body`** bends a mesh with bones. Each point follows two of them. In the vertex's `uv`, the lower 16 bits hold the
 first bone plus 256 times the second, and the upper 16 how much the second matters. Put three rows of four numbers for
 each bone in `stage.bones` after `begin`: the rows of the bone's matrix, with its position relative to the camera. There
-is room for 64 bones. Draw it with `stage.add`, once for each shadow map with `.ShadowBody` and once with `.Body`.
+is room for 66 bones. Draw it with `stage.add`, once for each shadow map with `.ShadowBody` and once with `.Body`.
 
 ### Recorded movement
 
