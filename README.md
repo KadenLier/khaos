@@ -17,6 +17,7 @@ change to suit your game. There is no editor and no scene format, and nothing ru
 - **Light:** a sun with three shadow maps, from your feet to the far hills
 - **Many things at once:** thousands of trees or rocks in one draw, swaying in the wind
 - **Detailed models:** pictures for colour, metal, roughness and bumps, and bodies that bend with two bones per point
+- **Recorded movement:** clips saved from Blender, played, mixed and faded into each other
 - **Real materials:** scanned cloth, leather and metal that hold up near and far, and reflections of the surroundings
 - **Your own shaders:** write a few lines of HLSL on top of the engine's light, shadows and fog
 - **On-screen text and shapes:** any installed Windows font, panels, progress rings and icons
@@ -35,7 +36,7 @@ It's early. Know this before you start:
 
 - **Windows 10 and 11 only**, with a graphics card that supports Direct3D 12.
 - **The interface will change** between versions, and so will Blood. Khaos 0.1.0 is made for Blood 0.0.28.
-- **Not included yet:** physics for things that roll and tumble, animation files, model importers, gamepads, networking and an editor.
+- **Not included yet:** physics for things that roll and tumble, model importers, gamepads, networking and an editor.
 - It has mainly been run on one PC. Reports from other machines are very welcome.
 
 ## Try it
@@ -97,6 +98,7 @@ stage.finish()
 | [`khaos/khaos.blood`](khaos/khaos.blood) | The window, input, and the calls into C |
 | [`khaos/stage.blood`](khaos/stage.blood) | The easy way to draw a frame |
 | [`khaos/camera.blood`](khaos/camera.blood) | The camera, the sun, and what each can see |
+| [`khaos/motion.blood`](khaos/motion.blood) | Recorded movement |
 | [`khaos/space.blood`](khaos/space.blood) | What is solid, and rays |
 | [`khaos/walker.blood`](khaos/walker.blood) | Bodies that walk |
 | [`khaos/paths.blood`](khaos/paths.blood) | Finding a way |

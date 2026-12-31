@@ -18,7 +18,7 @@
 #define SHADOWS 3            // shadow maps, near to far; also the first views in a frame
 #define SHADOW_SIZE 2048
 #define MAX_INSTANCES 1048576
-#define CONST_BYTES 2048
+#define CONST_BYTES 4096
 #define COLOR_FMT DXGI_FORMAT_R8G8B8A8_UNORM
 #define DEPTH_FMT DXGI_FORMAT_D32_FLOAT
 #define SAFE_RELEASE(p) do { if (p) { IUnknown_Release((IUnknown *)(p)); (p) = NULL; } } while (0)
