@@ -40,60 +40,9 @@ typedef struct { ID3D12Resource *buf; D3D12_VERTEX_BUFFER_VIEW vbv; D3D12_INDEX_
 // Points this close together become one, in metres.
 static const float MERGE[LEVELS] = { 0, 0.01f, 0.025f, 0.06f, 0.16f };
 
-enum { SRV_COUNT = 11, FLAT = 9, MAX_PIPES = 64 };
+enum { SRV_COUNT = 10, FLAT = 9, MAX_PIPES = 64 };
 typedef struct { char vs[48], ps[48]; int flags; ID3D12PipelineState *pso; } Pipe;
-// One static cloud. Shading attributes stay resident; only sorted IDs cross the bus.
-typedef struct { float x, y, z; } CloudPos;
-typedef struct {
-    CloudPos *pos;
-    uint32_t *order, *bins;
-    uint16_t *keys;
-    UINT n, visible;
-    float eye[3], fwd[3], cut;
-    bool sorted;
-} Cloud;
-
-static void free_cloud(Cloud *c) {
-    free(c->pos); free(c->order); free(c->bins); free(c->keys);
-    *c = (Cloud){0};
-}
-
-// Positive depth floats sort by their unsigned bits. Keep ten mantissa bits,
-// using a stable counting sort. Points in one bin retain their original order.
-static UINT order_cloud(Cloud *c, const float *frame, float cut) {
-    const float *eye = frame + 16, *fwd = frame + 32;
-    if (c->sorted && c->cut == cut && !memcmp(eye,c->eye,12) && !memcmp(fwd,c->fwd,12)) return c->visible;
-    memcpy(c->eye,eye,12); memcpy(c->fwd,fwd,12);
-    c->cut = cut; c->sorted = true;
-    // z in [0.1, 2^32). Reserve 65535 to skip centres outside the pass.
-    memset(c->bins, 0, 65536 * sizeof(uint32_t));
-    const float start = fmaxf(0.1f, cut * 0.97f);
-    uint32_t lo = 65535, hi = 0;
-    for (UINT i = 0; i < c->n; ++i) {
-        CloudPos p = c->pos[i];
-        float d = (p.x-eye[0])*fwd[0] + (p.y-eye[1])*fwd[1] + (p.z-eye[2])*fwd[2];
-        if (!(d >= start && d < 4294967296.0f)) { c->keys[i] = 65535; continue; }
-        uint32_t bits; memcpy(&bits, &d, sizeof d);
-        uint32_t bin = (bits >> 13) - (123u << 10);
-        c->keys[i] = (uint16_t)bin;
-        if (bin < lo) lo = bin;
-        if (bin > hi) hi = bin;
-        ++c->bins[bin];
-    }
-    UINT n = 0;
-    for (int b = (int)hi; b >= (int)lo; --b) {
-        UINT m = c->bins[b]; c->bins[b] = n; n += m;
-    }
-    for (UINT i = 0; i < c->n; ++i) {
-        UINT b = c->keys[i];
-        if (b != 65535) c->order[c->bins[b]++] = i;
-    }
-    c->visible = n;
-    return n;
-}
-
 static struct {
-    Cloud cloud;
     HWND hwnd; bool quit, captured, grab, scan; uint32_t down[8], tapped[8]; LONG mdx, mdy; float wheel; RECT windowed;
     UINT w, h, frame; bool resized;
     ID3D12Device *dev; ID3D12CommandQueue *queue; IDXGISwapChain3 *swap;
@@ -257,7 +206,7 @@ static int compile(const char *entry, const char *target, ID3DBlob **out) {
     SAFE_RELEASE(err);
     return FAILED(hr) ? -1 : 0;
 }
-enum { DEPTH_WRITE = 1, INSTANCED = 2, CUTOUT = 4, SHADOW = 8, NO_MESH = 16, BLEND = 32, GAUSSIAN = 64 };
+enum { DEPTH_WRITE = 1, INSTANCED = 2, CUTOUT = 4, SHADOW = 8, NO_MESH = 16, BLEND = 32 };
 // The order matches `khaos.Pipe`. They are compiled when they are first used.
 static const struct { const char *vs, *ps; int flags; } PIPES[] = {
     { "land_vs", "land_ps", DEPTH_WRITE },
@@ -297,17 +246,15 @@ static int make_pipeline(UINT k) {
         .DSVFormat = DEPTH_FMT, .SampleDesc = { fl & SHADOW ? 1 : SAMPLES, 0 } };
     if (p) d.PS = (D3D12_SHADER_BYTECODE){ ID3D10Blob_GetBufferPointer(p), ID3D10Blob_GetBufferSize(p) };
     if (!(fl & SHADOW)) { d.NumRenderTargets = 1; d.RTVFormats[0] = COLOR_FMT; d.BlendState.AlphaToCoverageEnable = (fl & CUTOUT) != 0; }
-    if (fl & (BLEND | GAUSSIAN)) d.BlendState.RenderTarget[0] = (D3D12_RENDER_TARGET_BLEND_DESC){ .BlendEnable = TRUE,
+    if (fl & BLEND) d.BlendState.RenderTarget[0] = (D3D12_RENDER_TARGET_BLEND_DESC){ .BlendEnable = TRUE,
         .SrcBlend = D3D12_BLEND_SRC_ALPHA, .DestBlend = D3D12_BLEND_INV_SRC_ALPHA, .BlendOp = D3D12_BLEND_OP_ADD,
         .SrcBlendAlpha = D3D12_BLEND_ZERO, .DestBlendAlpha = D3D12_BLEND_ONE, .BlendOpAlpha = D3D12_BLEND_OP_ADD };
     d.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
     d.RasterizerState = (D3D12_RASTERIZER_DESC){ .FillMode = D3D12_FILL_MODE_SOLID,
-        .CullMode = fl & (CUTOUT | NO_MESH | GAUSSIAN) ? D3D12_CULL_MODE_NONE : D3D12_CULL_MODE_BACK, .FrontCounterClockwise = TRUE,
+        .CullMode = fl & (CUTOUT | NO_MESH) ? D3D12_CULL_MODE_NONE : D3D12_CULL_MODE_BACK, .FrontCounterClockwise = TRUE,
         .DepthBias = fl & SHADOW ? 40 : 0, .SlopeScaledDepthBias = fl & SHADOW ? 1.8f : 0,
         .DepthClipEnable = !(fl & SHADOW), .MultisampleEnable = !(fl & SHADOW) };
-    static const D3D12_INPUT_ELEMENT_DESC splat_id = { "INST_KEY", 0, DXGI_FORMAT_R32_UINT, 1, 0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 };
-    if (fl & GAUSSIAN) d.InputLayout = (D3D12_INPUT_LAYOUT_DESC){ &splat_id, 1 };
-    else if (!(fl & NO_MESH)) d.InputLayout = (D3D12_INPUT_LAYOUT_DESC){ il, fl & INSTANCED ? 6 : 4 };
+    if (!(fl & NO_MESH)) d.InputLayout = (D3D12_INPUT_LAYOUT_DESC){ il, fl & INSTANCED ? 6 : 4 };
     d.DepthStencilState = (D3D12_DEPTH_STENCIL_DESC){ .DepthEnable = TRUE,
         .DepthWriteMask = fl & DEPTH_WRITE ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO,
         .DepthFunc = fl & SHADOW ? D3D12_COMPARISON_FUNC_LESS : D3D12_COMPARISON_FUNC_GREATER_EQUAL };
@@ -448,7 +395,6 @@ int32_t eng_shader(const uint8_t *text, size_t n) {
 // Adds a pipe, or changes number `at` when that is below the count. Compiles it at once. An empty `ps` draws depth
 // only. The flags are the ones above `PIPES`. Returns the pipe's number, or -1.
 int32_t eng_pipe(uint32_t at, const uint8_t *vs, size_t nv, const uint8_t *ps, size_t np, uint32_t flags) {
-    if ((flags & GAUSSIAN) && flags != GAUSSIAN) return -1;
     if (at >= g.pipes) at = g.pipes;
     if (at == MAX_PIPES || !nv || nv >= sizeof g.pipe[0].vs || np >= sizeof g.pipe[0].ps) return -1;
     char v[48] = { 0 }, p[48] = { 0 };
@@ -621,43 +567,6 @@ int32_t eng_map(const float *land, size_t nl, const uint32_t *mask, size_t nm, u
         || upload_texture(1, DXGI_FORMAT_R8G8B8A8_UNORM, 4, size, 0, 1, (const uint8_t *)mask) ? -1 : 0;
 }
 
-// KGS1: two uint4 texels per splat. Validate here too for raw FFI callers.
-int32_t eng_gaussians(const uint8_t *bytes, size_t size) {
-    if (!bytes || size < 8 || memcmp(bytes,"KGS1",4)) return -1;
-    UINT n; memcpy(&n, bytes + 4, 4);
-    if (!n || n > 2097152 || size != 8 + n * 32) return -1;
-    Cloud next = { .n = n };
-    next.pos = malloc(n * sizeof(CloudPos));
-    next.order = malloc(n * sizeof(uint32_t));
-    next.keys = malloc(n * sizeof(uint16_t));
-    next.bins = malloc(65536 * sizeof(uint32_t));
-    if (!next.pos || !next.order || !next.keys || !next.bins) goto bad;
-    for (UINT i = 0; i < n; ++i) {
-        const uint8_t *src = bytes + 8 + i*32;
-        uint32_t bits[7]; memcpy(bits, src, sizeof bits);
-        for (int j=0; j<3; ++j) {
-            if ((bits[j] & 0x7fffffff) > 0x4b800000 || bits[j+3] < 0x00800000 || bits[j+3] > 0x47800000) goto bad;
-        }
-        if (!bits[6]) goto bad;
-        memcpy(&next.pos[i], src, sizeof(CloudPos));
-    }
-    UINT side = 16;
-    while (side*side < 2*n) side *= 2;
-    if (wait_for(g.next)) goto bad;
-    uint8_t *buf = calloc(side*side, 16);
-    if (!buf) goto bad;
-    memcpy(buf, bytes+8, n*32);
-    free_cloud(&g.cloud);
-    int failed = upload_texture(10, DXGI_FORMAT_R32G32B32A32_UINT, 16, side, 0, 1, buf);
-    free(buf);
-    if (failed) goto bad;
-    g.cloud = next;
-    return 0;
-bad:
-    free_cloud(&next);
-    return -1;
-}
-
 // The texture array. `size` is a power of two and every layer has all its mips.
 int32_t eng_textures(const uint32_t *px, size_t n, uint32_t size, uint32_t layers) {
     UINT mips = 0; size_t want = 0;
@@ -695,8 +604,7 @@ static int make_stand_ins(void) {
     return upload_texture(0, DXGI_FORMAT_R32G32B32A32_FLOAT, 16, 1, 0, 1, (const uint8_t *)FLAT) || upload_texture(1, COLOR_FMT, 4, 1, 0, 1, (const uint8_t *)&BARE)
         || upload_texture(2, COLOR_FMT, 4, 1, 2, 1, (const uint8_t *)PLAIN) || upload_texture(4, DXGI_FORMAT_R8_UNORM, 1, 1, 0, 1, BLOCK)
         || upload_texture(5, COLOR_FMT, 4, 1, 1, 1, BLOCK) || upload_texture(6, COLOR_FMT, 4, 1, 1, 1, BLOCK)
-        || upload_texture(7, DXGI_FORMAT_BC7_UNORM, 16, 4, 1, 1, BLOCK) || upload_texture(8, DXGI_FORMAT_BC5_UNORM, 16, 4, 2, 1, BLOCK)
-        || upload_texture(10, DXGI_FORMAT_R32G32B32A32_UINT, 16, 1, 0, 1, BLOCK) ? -1 : 0;
+        || upload_texture(7, DXGI_FORMAT_BC7_UNORM, 16, 4, 1, 1, BLOCK) || upload_texture(8, DXGI_FORMAT_BC5_UNORM, 16, 4, 2, 1, BLOCK) ? -1 : 0;
 }
 
 // Draws the printable ASCII characters into texture 4, in 64-pixel cells, 16 to a row, starting at row 0
@@ -895,7 +803,7 @@ static UINT draw_chunks(const Mesh *m, const EngInstance *at, const float *frame
 int32_t eng_render(const float *frame, size_t nf, const EngDraw *draws, size_t nd, const EngInstance *inst, size_t ni,
     bool vsync, const uint8_t *shot, size_t shot_len) {
     char path[512] = { 0 };
-    if (nf > CONST_BYTES / sizeof *frame || ni > MAX_INSTANCES || shot_len >= sizeof path) return -1;
+    if (nf * 4 > CONST_BYTES || ni > MAX_INSTANCES || shot_len >= sizeof path) return -1;
     if (shot_len) memcpy(path, shot, shot_len);
     if (g.resized && resize()) return -1;
     UINT sw = g.w, sh = g.h; // how big the world is drawn
@@ -904,7 +812,6 @@ int32_t eng_render(const float *frame, size_t nf, const EngDraw *draws, size_t n
         if (!sw) sw = 1;
         if (!sh) sh = 1;
     }
-    bool drawn_cloud = false;
     bool less = sw < g.w || sh < g.h;
     if (less && !g.flat && (wait_for(g.next) || make_flat())) return -1;
     if (begin()) return -1;
@@ -946,23 +853,7 @@ int32_t eng_render(const float *frame, size_t nf, const EngDraw *draws, size_t n
                 ID3D12GraphicsCommandList_SetPipelineState(l, g.pipe[pipe].pso);
             }
             float k[6] = { d->x, d->y, d->z, d->w, d->grid, (float)view };
-            if (g.pipe[pipe].flags & GAUSSIAN) { k[1] = 2.0f/sw; k[2] = 2.0f/sh; }
             ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(l, 1, 6, k, 0);
-            if (g.pipe[pipe].flags & GAUSSIAN) {
-                if (!main || drawn_cloud || !g.cloud.n || nf < 36 || d->first || d->count != 1 || !isfinite(d->x) || d->x < 0) return -1;
-                drawn_cloud = true;
-                UINT count = order_cloud(&g.cloud, frame, d->x);
-                if (count > (MAX_INSTANCES-ni)*sizeof(EngInstance)/4) return -1;
-                if (count) {
-                    size_t off = CONST_BYTES + ni*sizeof(EngInstance);
-                    memcpy(g.stream_at[g.frame]+off, g.cloud.order, count*4);
-                    D3D12_VERTEX_BUFFER_VIEW vb = { data+off, count*4, 4 };
-                    ID3D12GraphicsCommandList_IASetVertexBuffers(l, 1, 1, &vb);
-                    ID3D12GraphicsCommandList_DrawInstanced(l, 6, count, 0, 0);
-                    ID3D12GraphicsCommandList_IASetVertexBuffers(l, 1, 1, &iv);
-                }
-                continue;
-            }
             if (g.pipe[pipe].flags & NO_MESH) { ID3D12GraphicsCommandList_DrawInstanced(l, g.pipe[pipe].flags & BLEND ? 6 : 3, 1, 0, 0); continue; }
             if (d->mesh >= g.mesh_count) return -1;
             const Mesh *m = &g.mesh[d->mesh];
@@ -1126,7 +1017,6 @@ static void close_sound(void) {
 void eng_close(void) {
     close_sound();
     if (g.fence) wait_for(g.next);
-    free_cloud(&g.cloud);
     for (UINT i = 0; i < g.mesh_count; i++) SAFE_RELEASE(g.mesh[i].buf);
     for (UINT i = 0; i < FRAMES; i++) { SAFE_RELEASE(g.back[i]); SAFE_RELEASE(g.alloc[i]); }
     SAFE_RELEASE(g.color); SAFE_RELEASE(g.depth); SAFE_RELEASE(g.root);
