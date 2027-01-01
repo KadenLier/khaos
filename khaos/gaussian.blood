@@ -1,0 +1,32 @@
+/// KGS1: independent, oriented 3D Gaussians in Khaos world coordinates.
+namespace khaos
+
+/// Little endian, 32 bytes per splat: centre, standard deviations, rotation, RGBA.
+pub fn valid_gaussians(data: Vec<u8>) -> bool {
+    if data.len() < 8 || std.bytes.load_u32_le(data, 0) != 0x3153474B { return false }
+    let n = std.bytes.load_u32_le(data, 4).to_u64()
+    if n == 0 || n > 2097152 || data.len() != 8 + 32*n { return false }
+    for i in 0..n {
+        let p = 8 + 32*i
+        for j in 0..6u64 {
+            let bits = std.bytes.load_u32_le(data, p + j*4)
+            if (bits & 0x7FFFFFFF) > 0x4B800000 { return false }
+            if j >= 3 && (bits < 0x00800000 || bits > 0x47800000) { return false }
+        }
+        if std.bytes.load_u32_le(data, p+24) == 0 { return false }
+    }
+    true
+}
+
+/// Upload a static KGS1 cloud and create its pipeline once after opening the window.
+/// For later replacements reuse this pipeline and call Native.gaussians on validated bytes.
+pub fn gaussian_pipe(data: Vec<u8>) -> Option<u32> needs { Native } {
+    if !valid_gaussians(data) || Native.gaussians(data) < 0 { return .None }
+    let n = Native.pipe(4294967295, std.bytes.of_str("gaussian_vs"), std.bytes.of_str("gaussian_ps"), 64)
+    if n < 0 { .None } else { .Some(n.to_u32()) }
+}
+
+/// Enqueue once after opaque geometry and sky, before ink. Zero draws the full cloud.
+pub fn gaussian_draw(pipe: u32, cutoff: f32 = 0.0) -> Draw {
+    Draw { view: MAIN, pipe, mesh: 0, x: cutoff }
+}

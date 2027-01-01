@@ -1,0 +1,28 @@
+namespace khaos
+
+test "Gaussian stream checks header, rotation, finite position and nonzero scales" {
+    let blob: Vec<u8> = [75,71,83,49, 1,0,0,0]
+    for _ in 0..3u32 { for _ in 0..4u32 { blob.push(0) } }
+    for _ in 0..3u32 { for b in [0u8,0,128,63] { blob.push(b) } }
+    for b in [0u8,0,0,127,255,120,20,223] { blob.push(b) }
+    assert valid_gaussians(blob)
+    blob[35] = 0
+    assert !valid_gaussians(blob)
+    blob[35] = 127
+    blob[11] = 127
+    blob[10] = 128
+    assert !valid_gaussians(blob)
+    blob[11] = 0
+    blob[10] = 0
+    blob[23] = 0
+    blob[22] = 0
+    assert !valid_gaussians(blob)
+    blob[23] = 63
+    blob[22] = 128
+    blob[0] = 0
+    assert !valid_gaussians(blob)
+    blob[0] = 75
+    blob.push(0)
+    assert !valid_gaussians(blob)
+    assert !valid_gaussians([])
+}

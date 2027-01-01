@@ -1,0 +1,46 @@
+/// Binary, indexed triangle meshes in the native vertex layout. All fields are little endian.
+namespace khaos
+
+/// Check bounds before decoding or allocating. 12-byte header, 24 bytes per vertex, 4 per index.
+pub fn valid_static_mesh(data: Vec<u8>) -> bool {
+    if data.len() < 12 || std.bytes.load_u32_le(data, 0) != 0x31534D4B { return false }
+    let vertices = std.bytes.load_u32_le(data, 4).to_u64()
+    let count = std.bytes.load_u32_le(data, 8).to_u64()
+    if vertices < 3 || vertices > 2000000 || count < 3 || count > 6000000 || count % 3 != 0 { return false }
+    let elements = 12 + vertices * 24
+    if elements + count * 4 != data.len() { return false }
+    for i in 0..vertices {
+        for axis in 0..3u64 {
+            let bits = std.bytes.load_u32_le(data, 12 + i * 24 + axis * 4)
+            if (bits & 0x7F800000) == 0x7F800000 { return false }
+        }
+    }
+    for i in 0..count {
+        if std.bytes.load_u32_le(data, elements + i * 4).to_u64() >= vertices { return false }
+    }
+    true
+}
+
+/// Decode KMS1. Set `keep_layers` only if you supply the corresponding texture array.
+/// Plain mode uses vertex tints and layer zero. UVs are preserved in both modes.
+pub fn static_mesh(data: Vec<u8>, keep_layers: bool) -> Option<Geometry> {
+    if !valid_static_mesh(data) { return .None }
+    let size = std.bytes.load_u32_le(data, 4).to_u64()
+    let count = std.bytes.load_u32_le(data, 8).to_u64()
+    let mask = if keep_layers { 0xFFFFFFFFu32 } else { 0x00FFFFFFu32 }
+    let mesh = Geometry {}
+    for i in 0..size {
+        let off = 12 + i * 24
+        mesh.verts.push(Vertex {
+            px: std.f32.from_bits(std.bytes.load_u32_le(data, off))
+            py: std.f32.from_bits(std.bytes.load_u32_le(data, off + 4))
+            pz: std.f32.from_bits(std.bytes.load_u32_le(data, off + 8))
+            normal: std.bytes.load_u32_le(data, off + 12)
+            color: std.bytes.load_u32_le(data, off + 16) & mask
+            uv: std.bytes.load_u32_le(data, off + 20)
+        })
+    }
+    let elements = 12 + size * 24
+    for i in 0..count { mesh.indices.push(std.bytes.load_u32_le(data, elements + i * 4)) }
+    .Some(mesh)
+}

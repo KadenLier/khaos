@@ -1,0 +1,52 @@
+namespace khaos
+
+fn word(mut b: Vec<u8>, x: u32, bytes: u32) { for i in 0..bytes { b.push((x >> (i * 8) & 255).to_u8()) } }
+
+/// A WAV file with two channels and an unknown part in front of the samples.
+fn small_wav(rate: u32) -> Vec<u8> {
+    let b: Vec<u8> = []
+    for x in [0x46464952u32, 62, 0x45564157, 0x20746D66, 16] { word(mut b, x, 4) }
+    word(mut b, 1, 2)
+    word(mut b, 2, 2)
+    word(mut b, rate, 4)
+    word(mut b, rate * 4, 4)
+    word(mut b, 4, 2)
+    word(mut b, 16, 2)
+    word(mut b, 0x5453494C, 4)
+    word(mut b, 1, 4)
+    word(mut b, 7, 2)
+    word(mut b, 0x61746164, 4)
+    word(mut b, 8, 4)
+    for x in [16384u32, 16384, 0, 32768] { word(mut b, x, 2) }
+    b
+}
+
+test "WAV files are read, and others are turned down" {
+    match read_wav(small_wav(48000)) {
+        .Some(s) => { assert s.len() == 2 && s[0] == 0.5 && s[1] == -0.5 }
+        .None => assert false
+    }
+    assert read_wav(small_wav(44100)) == .None
+    assert read_wav([]) == .None
+    let short = small_wav(48000)
+    let _ = short.pop()?
+    assert read_wav(short) == .None
+}
+
+test "a fast bullet is heard before the gun, and a slow one makes no crack" {
+    let ear = math.Vec3.new(3.0, 0.0, 400.0)
+    let (from, to) = (math.Vec3.ZERO, math.Vec3.new(0.0, 0.0, 900.0))
+    match crack(from, to, 800.0, ear) {
+        .Some(c) => {
+            assert (c.miss - 3.0).abs() < 0.001
+            assert c.wait > 0.5 && c.wait < 0.53 && c.wait < sound_delay(ear.length()) - 0.6
+            assert c.at.z < 400.0 && c.at.z > 395.0
+        }
+        .None => assert false
+    }
+    assert (sound_delay(1020.9) - 3.0).abs() < 0.001
+    for c in [crack(from, to, 300.0, ear), crack(from, math.Vec3.new(0.0, 0.0, -900.0), 800.0, ear), crack(from, math.Vec3.new(0.0, 0.0, 100.0), 800.0, ear)] { match c {
+        .Some(_) => assert false
+        .None => {}
+    } }
+}

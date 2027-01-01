@@ -1,0 +1,37 @@
+namespace khaos
+
+test "static mesh decoder refuses short headers and empty streams" {
+    let bad: Vec<u8> = [75,77,83,49,0,0,0,0,0,0,0,0]
+    assert !valid_static_mesh(bad)
+    assert !valid_static_mesh([])
+}
+
+test "static mesh decoder respects triangle and material boundaries" {
+    let data: Vec<u8> = [75,77,83,49,3,0,0,0,3,0,0,0]
+    for i in 0..3u32 {
+        for _ in 0..12u32 { data.push(0) }
+        for v in [0u8,127,0,0,20,30,40,9,1,2,3,4] { data.push(v) }
+    }
+    for k in [0u8,1,2] { data.push(k); data.push(0); data.push(0); data.push(0) }
+    data[38] = 128
+    data[39] = 63
+    data[70] = 128
+    data[71] = 63
+    // Keep one material for the plain white texture and preserve raw UVs for remapping.
+    assert valid_static_mesh(data)
+    let g = static_mesh(data, false) ?? Geometry {}
+    assert g.verts.len() == 3 && g.indices[2] == 2
+    assert g.verts[0].color == 0x281E14 && g.verts[0].uv == 0x04030201
+    let detailed = static_mesh(data,true) ?? Geometry {}
+    assert detailed.verts[0].color >> 24 == 9
+    data[92] = 3
+    assert !valid_static_mesh(data)
+    data[92] = 2
+    data[15] = 127
+    data[14] = 128
+    assert !valid_static_mesh(data)
+    data[15] = 0
+    data[14] = 0
+    data.push(0)
+    assert !valid_static_mesh(data)
+}

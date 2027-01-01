@@ -201,6 +201,8 @@ pub extern service Native {
     fn pump(mut input: Input) -> i32 = "eng_pump"
     /// Sends a mesh to the graphics card and returns its number.
     fn mesh(verts: [Vertex], indices: [u32]) -> i32 = "eng_mesh"
+    /// Replace the one active static cloud with a KGS1 stream.
+    fn gaussians(data: [u8]) -> i32 = "eng_gaussians"
     /// Terrain, `size` points a side. `land` has four numbers for each: the height in metres, the normal's x and
     /// z, and one for the game. `mask` has four bytes: how much is under trees, path and sand, and one for the game.
     fn map(land: [f32], mask: [u32], size: u32) -> i32 = "eng_map"

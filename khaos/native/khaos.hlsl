@@ -550,3 +550,55 @@ float4 stretch_ps(SkyV i) : SV_Target {
     }
     return float4(clamp(sum, low, high), 1);
 }
+
+// KGS1: ordered per-instance IDs address a centre, local standard deviations,
+// snorm orientation (XYZW) and straight display-space RGBA. No billboard texture.
+Texture2D<uint4> t_cloud : register(t10);
+struct GaussianV {
+    float4 pos : SV_Position;
+    float2 delta : TEXCOORD0;
+    nointerpolation float4 rgba : COLOR0;
+};
+float3 gaussian_rotate(float4 q, float3 v) {
+    return v + 2 * cross(q.xyz, cross(q.xyz, v) + q.w*v);
+}
+GaussianV gaussian_vs(uint id : INST_KEY, uint vid : SV_VertexID) {
+    uint w, h;
+    t_cloud.GetDimensions(w,h);
+    int3 coord = int3((2*id)%w, (2*id)/w, 0);
+    float4 a = asfloat(t_cloud.Load(coord));
+    float4 p = mul(view_proj,float4(a.xyz-cam.xyz,1));
+    GaussianV o = (GaussianV)0;
+    o.pos = float4(2,2,0,1);
+    // Behind or well outside the view, the perspective differential diverges:
+    // a point metres to the side of the eye could otherwise cover the screen.
+    if (p.w < 0.1 || any(abs(p.xy) > 1.30*p.w)) return o;
+    uint4 b = t_cloud.Load(coord + int3(1,0,0));
+    float3 sigma = float3(a.w, asfloat(b.xy));
+    int4 bits = int4(b.z<<24, b.z<<16, b.z<<8, b.z);
+    float4 invQ = normalize(float4(bits >> 24)) * float4(-1,-1,-1,1);
+    // Project covariance as J R S^2 R^T J^T, including the off-axis terms.
+    float2 ndc = p.xy/p.w;
+    float3 x = (right.xyz/dot(right.xyz,right.xyz) - ndc.x*fwd.xyz)/p.w;
+    float3 y = (up.xyz/dot(up.xyz,up.xyz) - ndc.y*fwd.xyz)/p.w;
+    x = gaussian_rotate(invQ,x)*sigma;
+    y = gaussian_rotate(invQ,y)*sigma;
+    float2 filterWidth = 0.42*at.yz;
+    float xx = dot(x,x) + filterWidth.x*filterWidth.x;
+    float yy = dot(y,y) + filterWidth.y*filterWidth.y;
+    float xy = dot(x,y);
+    // Triangular square root maps the unit Gaussian to its projected ellipse.
+    float u = sqrt(xx), v = xy/u;
+    float2 axisX = float2(u,v), axisY = float2(0,sqrt(max(yy-v*v,1e-12)));
+    uint corner = vid < 3 ? vid : (vid == 3 ? 2 : (vid == 4 ? 1 : 3));
+    o.delta = (float2(corner&1,corner>>1)*2-1)*2.75;
+    o.pos = p;
+    o.pos.xy += (axisX*o.delta.x + axisY*o.delta.y)*p.w;
+    o.rgba = float4(uint4(b.w,b.w>>8,b.w>>16,b.w>>24)&255)/255.0;
+    return o;
+}
+float4 gaussian_ps(GaussianV i) : SV_Target {
+    float a = i.rgba.a * exp(-0.5 * dot(i.delta,i.delta));
+    clip(a - 0.004);
+    return float4(i.rgba.rgb,a);
+}

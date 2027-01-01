@@ -1,0 +1,65 @@
+/// Sound over long distances: how long it takes, the crack of a fast bullet going by, and recorded sounds.
+namespace khaos
+
+/// Metres a second, at 15 degrees.
+pub const SOUND_SPEED: f32 = 340.3
+
+/// Seconds that a sound takes over `metres`.
+pub fn sound_delay(metres: f32) -> f32 { metres / SOUND_SPEED }
+
+/// Where the crack of a bullet faster than sound comes from, in how many seconds after the shot it is heard, and
+/// how far away the bullet went by.
+@derive(Copy)
+pub struct Crack { pub at: math.Vec3, pub wait: f32, pub miss: f32 }
+
+/// The crack heard at `ear` from a bullet that flies straight from `from` towards `to`, or `None` when it is too slow,
+/// flies away, or stops before its crack could reach `ear`. `speed` is its usual speed along the way.
+pub fn crack(from: math.Vec3, to: math.Vec3, speed: f32, ear: math.Vec3) -> Option<Crack> {
+    let path = to.sub(from)
+    let long = path.length()
+    if speed <= SOUND_SPEED * 1.02 || long < 0.01 { return .None }
+    let way = path.scale(1.0 / long)
+    let along = ear.sub(from).dot(way)
+    let miss = ear.sub(from.add(way.scale(along))).length()
+    // The crack is a cone behind the bullet, so what is heard left it a little before it went by.
+    let m = speed / SOUND_SPEED
+    let left = along - miss / (m * m - 1.0).sqrt()
+    if left <= 0.0 || left > long { return .None }
+    let at = from.add(way.scale(left))
+    .Some(Crack { at, wait: left / speed + sound_delay(ear.distance(at)), miss })
+}
+
+/// The samples of a WAV file with 16 bits each at 48000 a second, for `Native.sound`. Channels are mixed into one.
+/// `None` when it is another kind of file.
+pub fn read_wav(b: Vec<u8>) -> Option<Vec<f32>> {
+    if b.len() < 12 || std.bytes.load_u32_le(b, 0) != 0x46464952 || std.bytes.load_u32_le(b, 8) != 0x45564157 { return .None }
+    let at: u64 = 12
+    let channels: u64 = 0
+    while at + 8 <= b.len() {
+        let size = std.bytes.load_u32_le(b, at + 4).to_u64()
+        if at + 8 + size > b.len() { return .None }
+        match std.bytes.load_u32_le(b, at) {
+            0x20746D66 => {
+                if size < 16 || std.bytes.load_i16_le(b, at + 8) != 1 || std.bytes.load_u32_le(b, at + 12) != 48000 || std.bytes.load_i16_le(b, at + 22) != 16 { return .None }
+                let n = std.bytes.load_i16_le(b, at + 10)
+                if n < 1 || n > 8 { return .None }
+                channels = n.to_u64()
+            }
+            0x61746164 => {
+                if channels == 0 { return .None }
+                let scale = 1.0 / (32768.0 * channels.to_f32())
+                let start = at + 8
+                let out: Vec<f32> = Vec.filled(size / (2 * channels), 0.0)
+                for i in 0..out.len() {
+                    let sum: i32 = 0
+                    for c in 0..channels { sum += std.bytes.load_i16_le(b, start + (i * channels + c) * 2).to_i32() }
+                    out[i] = sum.to_f32() * scale
+                }
+                return .Some(out)
+            }
+            _ => {}
+        }
+        at += 8 + size + (size & 1)
+    }
+    .None
+}
