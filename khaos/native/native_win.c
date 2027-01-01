@@ -6,7 +6,7 @@
 #include <d3dcompiler.h>
 #include <dxgi1_4.h>
 #include <xaudio2.h>
-#include <xapofx.h>
+#include <xapo.h>
 #include <xaudio2fx.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -908,6 +908,52 @@ static struct {
     struct { float *data; UINT32 bytes; bool dry; } clip[CLIPS];
 } snd;
 
+// Turns everything down together when sounds add up to more than the speakers can play, and changes nothing below that.
+// The limiter that comes with Windows won't do: it also makes quiet sounds up to eight times louder.
+// C has no types for writing an audio effect, so this is its table of calls by hand.
+typedef struct { void *const *calls; float gain; UINT32 channels; } Limit;
+static HRESULT STDMETHODCALLTYPE limit_query(Limit *l, const GUID *id, void **out) {
+    static const GUID unknown = { 0, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } }, effect = { 0xA410B984, 0x9839, 0x4819, { 0xA0, 0xBE, 0x28, 0x56, 0xAE, 0x6B, 0x3A, 0xDB } };
+    bool known = !memcmp(id, &unknown, sizeof *id) || !memcmp(id, &effect, sizeof *id);
+    *out = known ? l : NULL;
+    return known ? S_OK : E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE limit_count(Limit *l) { (void)l; return 1; } // There is one, and it stays.
+static HRESULT STDMETHODCALLTYPE limit_about(Limit *l, XAPO_REGISTRATION_PROPERTIES **out) {
+    (void)l;
+    XAPO_REGISTRATION_PROPERTIES *p = (XAPO_REGISTRATION_PROPERTIES *)CoTaskMemAlloc(sizeof *p);
+    if (!p) return E_OUTOFMEMORY;
+    memset(p, 0, sizeof *p);
+    p->MajorVersion = 1;
+    p->Flags = XAPO_FLAG_CHANNELS_MUST_MATCH | XAPO_FLAG_FRAMERATE_MUST_MATCH | XAPO_FLAG_BITSPERSAMPLE_MUST_MATCH | XAPO_FLAG_BUFFERCOUNT_MUST_MATCH | XAPO_FLAG_INPLACE_SUPPORTED | XAPO_FLAG_INPLACE_REQUIRED;
+    p->MinInputBufferCount = p->MaxInputBufferCount = p->MinOutputBufferCount = p->MaxOutputBufferCount = 1;
+    *out = p;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE limit_format(Limit *l, const WAVEFORMATEX *other, const WAVEFORMATEX *asked, WAVEFORMATEX **instead) { (void)l; (void)other; (void)asked; (void)instead; return S_OK; }
+static HRESULT STDMETHODCALLTYPE limit_start(Limit *l, const void *data, UINT32 bytes) { (void)l; (void)data; (void)bytes; return S_OK; }
+static void STDMETHODCALLTYPE limit_nothing(Limit *l) { (void)l; }
+static HRESULT STDMETHODCALLTYPE limit_lock(Limit *l, UINT32 n, const XAPO_LOCKFORPROCESS_PARAMETERS *in, UINT32 m, const XAPO_LOCKFORPROCESS_PARAMETERS *out) {
+    (void)n; (void)m; (void)out;
+    l->channels = in->pFormat->nChannels;
+    return S_OK;
+}
+static void STDMETHODCALLTYPE limit_run(Limit *l, UINT32 n, const XAPO_PROCESS_BUFFER_PARAMETERS *in, UINT32 m, XAPO_PROCESS_BUFFER_PARAMETERS *out, BOOL on) {
+    (void)n; (void)m; (void)on;
+    float *s = (float *)in->pBuffer;
+    for (UINT32 i = 0; i < in->ValidFrameCount && in->BufferFlags == XAPO_BUFFER_VALID; i++, s += l->channels) {
+        float high = 0.97f;
+        for (UINT32 c = 0; c < l->channels; c++) high = fmaxf(high, fabsf(s[c]));
+        // Down at once, and back up over about half a second.
+        l->gain = fminf(l->gain + (1 - l->gain) * 0.0001f, 0.97f / high);
+        for (UINT32 c = 0; c < l->channels; c++) s[c] *= l->gain;
+    }
+    out->ValidFrameCount = in->ValidFrameCount; out->BufferFlags = in->BufferFlags;
+}
+static UINT32 STDMETHODCALLTYPE limit_frames(Limit *l, UINT32 n) { (void)l; return n; }
+static void *const limit_calls[] = { limit_query, limit_count, limit_count, limit_about, limit_format, limit_format, limit_start, limit_nothing, limit_lock, limit_nothing, limit_run, limit_frames, limit_frames };
+static Limit limit = { limit_calls, 1, 2 };
+
 static void open_sound(void) {
     if (snd.tried) return;
     snd.tried = true;
@@ -927,16 +973,13 @@ static void open_sound(void) {
     XAUDIO2_VOICE_SENDS sends = { snd.room ? 2 : 1, to };
     for (int i = 0; i < VOICES && SUCCEEDED(r); i++) r = IXAudio2_CreateSourceVoice(snd.dev, &snd.voice[i], &f, XAUDIO2_VOICE_USEFILTER, XAUDIO2_DEFAULT_FREQ_RATIO, NULL, &sends, NULL);
     // Many loud sounds at once are turned down together instead of breaking up.
-    static const GUID limiter = { 0xC4137916, 0x2BE1, 0x46FD, { 0x85, 0x99, 0x44, 0x15, 0x36, 0xF4, 0x98, 0x56 } }; // CLSID_FXMasteringLimiter
-    IUnknown *limit = NULL;
-    if (SUCCEEDED(r) && SUCCEEDED(CreateFX(&limiter, &limit, NULL, 0))) {
+    if (SUCCEEDED(r)) {
         XAUDIO2_VOICE_DETAILS d;
         IXAudio2MasteringVoice_GetVoiceDetails(snd.out, &d);
-        XAUDIO2_EFFECT_DESCRIPTOR e = { limit, TRUE, d.InputChannels };
+        XAUDIO2_EFFECT_DESCRIPTOR e = { (IUnknown *)&limit, TRUE, d.InputChannels };
         XAUDIO2_EFFECT_CHAIN chain = { 1, &e };
-        FXMASTERINGLIMITER_PARAMETERS p = { FXMASTERINGLIMITER_MAX_RELEASE, FXMASTERINGLIMITER_DEFAULT_LOUDNESS };
-        if (SUCCEEDED(IXAudio2MasteringVoice_SetEffectChain(snd.out, &chain))) IXAudio2MasteringVoice_SetEffectParameters(snd.out, 0, &p, sizeof p, XAUDIO2_COMMIT_NOW);
-        IUnknown_Release(limit);
+        HRESULT bad = IXAudio2MasteringVoice_SetEffectChain(snd.out, &chain);
+        if (FAILED(bad)) fprintf(stderr, "khaos: loud sounds are not limited (0x%08lx)\n", (unsigned long)bad);
     }
     if (FAILED(r)) { fprintf(stderr, "khaos: no sound (0x%08lx)\n", (unsigned long)r); IXAudio2_Release(snd.dev); snd.dev = NULL; }
 }
