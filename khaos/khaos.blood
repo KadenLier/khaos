@@ -231,6 +231,10 @@ pub extern service Native {
     fn play(sound: u32, volume: f32, pitch: f32) = "eng_play"
     /// `balance` runs from -1 for left to 1 for right, and `open` from 0 for muffled to 1 for clear.
     fn hear(sound: u32, volume: f32, pitch: f32, balance: f32, open: f32) = "eng_hear"
+    /// The echo of the room the listener is in: how strong, from 0 for outdoors to 1, and how many seconds it rings.
+    fn room(wet: f32, seconds: f32) = "eng_room"
+    /// Keeps a sound out of that echo.
+    fn dry(sound: u32) = "eng_dry"
     /// Keeps a sound going round and round in one of eight slots. Call it again to change how loud it is.
     fn ambient(slot: u32, sound: u32, volume: f32, open: f32) = "eng_loop"
     /// How long the graphics card took over a recent frame.

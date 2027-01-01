@@ -7,6 +7,7 @@
 #include <dxgi1_4.h>
 #include <xaudio2.h>
 #include <xapofx.h>
+#include <xaudio2fx.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <math.h>
@@ -899,11 +900,12 @@ int32_t eng_render(const float *frame, size_t nf, const EngDraw *draws, size_t n
 
 // ---- Sound. Without a sound device the game runs silently.
 #define VOICES 96
-#define CLIPS 256
+#define CLIPS 512
 #define LOOPS 8
 static struct {
-    IXAudio2 *dev; IXAudio2MasteringVoice *out; IXAudio2SourceVoice *voice[VOICES], *loop[LOOPS][2]; UINT next, clips; bool tried, com;
-    struct { float *data; UINT32 bytes; } clip[CLIPS];
+    IXAudio2 *dev; IXAudio2MasteringVoice *out; IXAudio2SubmixVoice *room; IXAudio2SourceVoice *voice[VOICES], *loop[LOOPS][2]; UINT next, clips; bool tried, com;
+    float wet, seconds;
+    struct { float *data; UINT32 bytes; bool dry; } clip[CLIPS];
 } snd;
 
 static void open_sound(void) {
@@ -913,7 +915,17 @@ static void open_sound(void) {
     if (FAILED(XAudio2Create(&snd.dev, 0, XAUDIO2_DEFAULT_PROCESSOR))) { snd.dev = NULL; return; }
     WAVEFORMATEX f = { WAVE_FORMAT_IEEE_FLOAT, 1, 48000, 48000 * 4, 4, 32, 0 };
     HRESULT r = IXAudio2_CreateMasteringVoice(snd.dev, &snd.out, XAUDIO2_DEFAULT_CHANNELS, XAUDIO2_DEFAULT_SAMPLERATE, 0, NULL, NULL, AudioCategory_GameEffects);
-    for (int i = 0; i < VOICES && SUCCEEDED(r); i++) r = IXAudio2_CreateSourceVoice(snd.dev, &snd.voice[i], &f, XAUDIO2_VOICE_USEFILTER, XAUDIO2_DEFAULT_FREQ_RATIO, NULL, NULL, NULL);
+    // The echo of a room is mixed once for all sounds. Without it everything still plays.
+    IUnknown *echo = NULL;
+    if (SUCCEEDED(r) && SUCCEEDED(CreateAudioReverb(&echo))) {
+        XAUDIO2_EFFECT_DESCRIPTOR e = { echo, FALSE, 2 };
+        XAUDIO2_EFFECT_CHAIN chain = { 1, &e };
+        if (FAILED(IXAudio2_CreateSubmixVoice(snd.dev, &snd.room, 2, 48000, 0, 0, NULL, &chain))) snd.room = NULL;
+        IUnknown_Release(echo);
+    }
+    XAUDIO2_SEND_DESCRIPTOR to[2] = { { 0, (IXAudio2Voice *)snd.out }, { 0, (IXAudio2Voice *)snd.room } };
+    XAUDIO2_VOICE_SENDS sends = { snd.room ? 2 : 1, to };
+    for (int i = 0; i < VOICES && SUCCEEDED(r); i++) r = IXAudio2_CreateSourceVoice(snd.dev, &snd.voice[i], &f, XAUDIO2_VOICE_USEFILTER, XAUDIO2_DEFAULT_FREQ_RATIO, NULL, &sends, NULL);
     // Many loud sounds at once are turned down together instead of breaking up.
     static const GUID limiter = { 0xC4137916, 0x2BE1, 0x46FD, { 0x85, 0x99, 0x44, 0x15, 0x36, 0xF4, 0x98, 0x56 } }; // CLSID_FXMasteringLimiter
     IUnknown *limit = NULL;
@@ -936,7 +948,7 @@ int32_t eng_sound(const float *s, size_t n) {
     float *d = malloc(n * sizeof *d);
     if (!d) return -1;
     memcpy(d, s, n * sizeof *d);
-    snd.clip[snd.clips].data = d; snd.clip[snd.clips].bytes = (UINT32)(n * sizeof *d);
+    snd.clip[snd.clips].data = d; snd.clip[snd.clips].bytes = (UINT32)(n * sizeof *d); snd.clip[snd.clips].dry = false;
     return (int32_t)snd.clips++;
 }
 
@@ -948,12 +960,33 @@ static void place_voice(IXAudio2SourceVoice *v, float pan, float open) {
     if (info.InputChannels >= 2 && info.InputChannels <= 8) {
         // The first two channels are always front left and right.
         float gains[8] = { sqrtf(0.5f * (1 - pan)), sqrtf(0.5f * (1 + pan)) };
-        IXAudio2SourceVoice_SetOutputMatrix(v, NULL, 1, info.InputChannels, gains, XAUDIO2_COMMIT_NOW);
+        IXAudio2SourceVoice_SetOutputMatrix(v, (IXAudio2Voice *)snd.out, 1, info.InputChannels, gains, XAUDIO2_COMMIT_NOW);
     }
     // From 250 to 8000 hertz. The filter lets everything through at its highest setting.
     XAUDIO2_FILTER_PARAMETERS f = { LowPassFilter, open > 0.98f ? XAUDIO2_MAX_FILTER_FREQUENCY : 2 * sinf(3.14159265f * 250 * powf(32, open) / 48000), 1 };
     if (f.Frequency > XAUDIO2_MAX_FILTER_FREQUENCY) f.Frequency = XAUDIO2_MAX_FILTER_FREQUENCY;
     IXAudio2SourceVoice_SetFilterParameters(v, &f, XAUDIO2_COMMIT_NOW);
+}
+
+// Keeps a sound out of the echo of rooms.
+void eng_dry(uint32_t k) { if (k < snd.clips) snd.clip[k].dry = true; }
+
+// How much of a room's echo to add, from 0 for none, and how many seconds it rings.
+void eng_room(float wet, float seconds) {
+    if (!snd.room) return;
+    wet = wet < 0 ? 0 : wet > 1 ? 1 : wet; seconds = seconds < 0.1f ? 0.1f : seconds > 10 ? 10 : seconds;
+    if ((wet > 0) != (snd.wet > 0)) {
+        if (wet > 0) IXAudio2SubmixVoice_EnableEffect(snd.room, 0, XAUDIO2_COMMIT_NOW); else IXAudio2SubmixVoice_DisableEffect(snd.room, 0, XAUDIO2_COMMIT_NOW);
+    }
+    snd.wet = wet;
+    if (fabsf(seconds - snd.seconds) < 0.02f) return;
+    snd.seconds = seconds;
+    XAUDIO2FX_REVERB_I3DL2_PARAMETERS room = XAUDIO2FX_I3DL2_PRESET_ROOM;
+    XAUDIO2FX_REVERB_PARAMETERS p;
+    room.DecayTime = seconds;
+    ReverbConvertI3DL2ToNative(&room, &p, FALSE);
+    p.WetDryMix = 100;
+    IXAudio2SubmixVoice_SetEffectParameters(snd.room, 0, &p, sizeof p, XAUDIO2_COMMIT_NOW);
 }
 
 void eng_hear(uint32_t k, float volume, float pitch, float pan, float open) {
@@ -970,6 +1003,12 @@ void eng_hear(uint32_t k, float volume, float pitch, float pan, float open) {
     IXAudio2SourceVoice_Stop(v, 0, XAUDIO2_COMMIT_NOW);
     IXAudio2SourceVoice_FlushSourceBuffers(v);
     place_voice(v, pan, open);
+    if (snd.room) {
+        float w = snd.clip[k].dry ? 0 : snd.wet, side = pan < -1 ? -1 : pan > 1 ? 1 : pan;
+        // An echo comes from all round, so it leans only a little to the side.
+        float gains[2] = { w * sqrtf(0.5f * (1 - 0.4f * side)), w * sqrtf(0.5f * (1 + 0.4f * side)) };
+        IXAudio2SourceVoice_SetOutputMatrix(v, (IXAudio2Voice *)snd.room, 1, 2, gains, XAUDIO2_COMMIT_NOW);
+    }
     IXAudio2SourceVoice_SetVolume(v, volume > 1 ? 1 : volume, XAUDIO2_COMMIT_NOW);
     IXAudio2SourceVoice_SetFrequencyRatio(v, pitch < 0.5f ? 0.5f : pitch > 2 ? 2 : pitch, XAUDIO2_COMMIT_NOW);
     XAUDIO2_BUFFER b = { .Flags = XAUDIO2_END_OF_STREAM, .AudioBytes = snd.clip[k].bytes, .pAudioData = (const BYTE *)snd.clip[k].data };
@@ -1006,6 +1045,7 @@ static void close_sound(void) {
         IXAudio2_StopEngine(snd.dev);
         for (int i = 0; i < VOICES; i++) if (snd.voice[i]) IXAudio2SourceVoice_DestroyVoice(snd.voice[i]);
         for (int i = 0; i < LOOPS; i++) for (int j = 0; j < 2; j++) if (snd.loop[i][j]) IXAudio2SourceVoice_DestroyVoice(snd.loop[i][j]);
+        if (snd.room) IXAudio2SubmixVoice_DestroyVoice(snd.room);
         if (snd.out) IXAudio2MasteringVoice_DestroyVoice(snd.out);
         IXAudio2_Release(snd.dev);
     }
