@@ -49,6 +49,10 @@ let crate = khaos.Native.mesh(g.verts, g.indices).to_u32()
 `Geometry` also has `vertex`, `triangle`, `face`, `quad`, `roof` and `limb`. A `Paint` has a colour, a texture number and
 `sway`, how far the wind moves it.
 
+To change the shape of a mesh later, send as many points as it was made with: `khaos.Native.reshape(crate, g.verts)`. That
+waits for the graphics card, so do it now and then, not in every frame. A mesh of 8192 triangles or more is drawn in pieces,
+and a piece is left out when its first place is out of view, so keep those points near where they were.
+
 ## 3. A frame
 
 A `Stage` puts things in the picture and in the shadow maps:

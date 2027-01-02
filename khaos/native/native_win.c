@@ -525,6 +525,23 @@ int32_t eng_mesh(const EngVertex *v, size_t nv, const uint32_t *ix, size_t ni) {
     return (int32_t)g.mesh_count++;
 }
 
+// Gives the points of a mesh new values. There have to be as many as before, and they are joined up in the same way.
+// Nothing may be half drawn, so it waits for the graphics card; do it when something changes, not in every frame.
+int32_t eng_reshape(uint32_t mesh, const EngVertex *v, size_t nv) {
+    if (mesh >= g.mesh_count || nv == 0 || nv * sizeof *v != g.mesh[mesh].vbv.SizeInBytes) return -1;
+    UINT64 size = nv * sizeof *v;
+    ID3D12Resource *up = NULL; uint8_t *p = NULL; D3D12_RANGE none = { 0, 0 };
+    if (make_buffer(size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, &up)) return -1;
+    TRY(ID3D12Resource_Map(up, 0, &none, (void **)&p));
+    memcpy(p, v, size);
+    ID3D12Resource_Unmap(up, 0, NULL);
+    if (wait_for(g.next) || begin()) return -1;
+    ID3D12GraphicsCommandList_CopyBufferRegion(g.list, g.mesh[mesh].buf, 0, up, 0, size);
+    if (submit(&g.pending[g.frame]) || wait_for(g.next)) return -1;
+    SAFE_RELEASE(up);
+    return 0;
+}
+
 // Creates texture `slot` from tightly packed pixels: for each layer, every mip from large to small.
 // Block formats come in squares of 4 pixels, so there `bpp` is the bytes in a row of a pixel's width (4 a pixel).
 static int upload_texture(UINT slot, DXGI_FORMAT f, UINT bpp, UINT size, UINT layers, UINT mips, const uint8_t *src) {

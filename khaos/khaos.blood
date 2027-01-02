@@ -201,6 +201,9 @@ pub extern service Native {
     fn pump(mut input: Input) -> i32 = "eng_pump"
     /// Sends a mesh to the graphics card and returns its number.
     fn mesh(verts: [Vertex], indices: [u32]) -> i32 = "eng_mesh"
+    /// Moves the points of a mesh, as many as it was made with. It waits for the graphics card, so it's for what changes now
+    /// and then, like clothes that are put on over each other, and not for every frame.
+    fn reshape(mesh: u32, verts: [Vertex]) -> i32 = "eng_reshape"
     /// Terrain, `size` points a side. `land` has four numbers for each: the height in metres, the normal's x and
     /// z, and one for the game. `mask` has four bytes: how much is under trees, path and sand, and one for the game.
     fn map(land: [f32], mask: [u32], size: u32) -> i32 = "eng_map"
