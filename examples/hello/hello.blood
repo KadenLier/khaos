@@ -27,12 +27,8 @@ fn run(args: Vec<str>) -> u8 needs { khaos.Native } {
     let stage = khaos.Stage {}
     let input = khaos.Input {}
     let last = std.perf.now_ns()
-    let last = std.perf.now_ns()
     khaos.Native.grab(true)
     while khaos.Native.pump(mut input) != 0 && !input.held(.Escape) {
-        let now = std.perf.now_ns()
-        let step = (now - last).to_f32() / 1.0e9 * 5.0 // five metres a second
-        last = now
         let now = std.perf.now_ns()
         let step = (now - last).to_f32() / 1.0e9 * 5.0 // five metres a second
         last = now
